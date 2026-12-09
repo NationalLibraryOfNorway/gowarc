@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -1226,5 +1229,95 @@ func Test_httpRequestBlock_Write_RawBytesError(t *testing.T) {
 	_, err = block.RawBytes()
 	if err == nil {
 		t.Errorf("err: expected an error")
+	}
+}
+
+func TestStreamedChunkedNext(t *testing.T) {
+	const head = "HTTP/1.1 200 OK\r\n" + chunkHead
+	chunks := "5\r\nhello\r\n0\r\nX-Result: ok\r\n\r\n"
+	hash := func(s string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(s))) }
+	for _, limit := range []int64{1, 1 << 20} {
+		for _, tc := range []struct {
+			name, body, fields, entity     string
+			malformed, segmented, trailers bool
+		}{
+			{name: "complete", body: chunks, entity: "hello", trailers: true},
+			{name: "malformed", body: "oops\r\n" + strings.Repeat("x", 64<<10), malformed: true},
+			{name: "truncated", body: "5\r\nhel", fields: "WARC-Truncated: length\r\n", entity: "hel"},
+			{name: "segment", body: chunks, fields: "WARC-Segment-Number: 1\r\n", entity: "hello", segmented: true, trailers: true},
+		} {
+			t.Run(fmt.Sprintf("%s/memory=%d", tc.name, limit), func(t *testing.T) {
+				raw := head + tc.body
+				wire := headerOnlyWire("response", "application/http", fmt.Sprintf("Content-Length: %d\r\n", len(raw))+tc.fields, raw) + "\r\n\r\n"
+				next := headerOnlyWire("resource", "text/plain", "Content-Length: 0\r\n", "") + "\r\n\r\n"
+				r, err := NewWarcFileReaderFromStream(strings.NewReader(wire+next), 0, WithBufferMaxMemBytes(limit), WithDefaultDigestEncoding(Base16), WithAddMissingDigest(true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, r)
+				rec, err := r.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, rec)
+				b := rec.WarcRecord.Block().(HttpBlock)
+				if readHTTP(t, b.RawBytes) != raw || b.BlockDigest() != hash(raw) || b.HasTrailers() != tc.trailers {
+					t.Fatal("raw message, digest or trailers differ")
+				}
+				wantDigest := hash(tc.entity)
+				if tc.segmented || tc.malformed {
+					wantDigest = ""
+				}
+				if b.PayloadDigest() != wantDigest {
+					t.Errorf("payload digest %q, want %q", b.PayloadDigest(), wantDigest)
+				}
+				if tc.malformed {
+					if b.PayloadLength() != -1 || len(rec.Validation) != 1 || !strings.Contains(rec.Validation[0].Error(), "cannot determine chunked payload digest") {
+						t.Fatalf("malformed payload: length %d, validation %v", b.PayloadLength(), rec.Validation)
+					}
+				} else if len(rec.Validation) != 0 || readHTTP(t, b.PayloadBytes) != tc.entity || b.PayloadLength() != int64(len(tc.entity)) {
+					t.Fatalf("decoded payload differs, validation %v", rec.Validation)
+				}
+				second, err := r.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, second)
+				if second.Offset != int64(len(wire)) || second.WarcRecord.Type() != Resource {
+					t.Fatal("next record boundary lost")
+				}
+			})
+		}
+	}
+}
+
+func TestStreamedChunkedNextIOErrors(t *testing.T) {
+	// An upstream unexpected EOF must survive the decoder's truncation policy.
+	const raw = "HTTP/1.1 200 OK\r\n" + chunkHead + "10000\r\n"
+	prefix := headerOnlyWire("response", "application/http", "Content-Length: 99999\r\nWARC-Truncated: length\r\n", raw) + strings.Repeat("x", 16000)
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, dir string
+		want      error
+	}{
+		{"source", dir, io.ErrUnexpectedEOF},
+		{"spill", filepath.Join(dir, "missing"), fs.ErrNotExist},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
+			r, err := NewWarcFileReaderFromStream(src, 0, WithBufferMaxMemBytes(1), WithBufferTmpDir(tc.dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, r)
+			_, err = r.Next()
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error %v, want %v", err, tc.want)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 0 {
+				t.Fatalf("after failed read: files %v, error %v", files, err)
+			}
+		})
 	}
 }
