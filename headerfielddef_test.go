@@ -436,3 +436,23 @@ func TestCheckLegal_FieldNotInSpec(t *testing.T) {
 		t.Errorf("shouldValidate = %v, want false", got)
 	}
 }
+
+func TestDuplicateValidationOrder(t *testing.T) {
+	header := specTestHeader(Response)
+	header.Set(ContentLength, "bad")
+	header.Add("cOnTeNt-LeNgTh", "0")
+	header.Add(WarcConcurrentTo, "<urn:example:a>")
+	header.Add(WarcConcurrentTo, "<urn:example:b>")
+	header.Add("X-Extension", "1")
+	header.Add("x-extension", "2")
+	valueErr := newHeaderFieldError(ContentLength, "expected decimal digits, got \"bad\"")
+	duplicate := newHeaderFieldError(ContentLength, "field occurs more than once")
+	_, warnings, err := validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrWarn)))
+	if err != nil || !equalValidation(warnings, []error{valueErr, duplicate, duplicate}) {
+		t.Fatalf("warnings %v, error %v", warnings, err)
+	}
+	_, warnings, err = validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrFail)))
+	if len(warnings) != 0 || !equalValidation([]error{err}, []error{valueErr}) {
+		t.Fatalf("strict warnings %v, error %v", warnings, err)
+	}
+}

@@ -110,6 +110,20 @@ func (wf *WarcFields) GetAll(name string) []string {
 	return result
 }
 
+// hasDuplicate checks a canonical field name during header validation.
+func (wf *WarcFields) hasDuplicate(name string) bool {
+	found := false
+	for _, nv := range *wf {
+		if nv.Name == name {
+			if found {
+				return true
+			}
+			found = true
+		}
+	}
+	return false
+}
+
 // Has returns true if field exists.
 // This can be used to separate a missing field from a field for which value is the empty string.
 func (wf *WarcFields) Has(name string) bool {
