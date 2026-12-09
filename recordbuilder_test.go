@@ -519,7 +519,7 @@ func TestRecordBuilder(t *testing.T) {
 			if got, want := wr.Block(), tt.want.blockType; reflect.TypeOf(got) != reflect.TypeOf(want) {
 				t.Errorf("type = %T, want %T", got, want)
 			}
-			if got, want := validation, tt.want.validation; !reflect.DeepEqual(got, want) {
+			if got, want := validation, tt.want.validation; !equalValidation(got, want) {
 				t.Errorf("validation = %#v, want %#v", got, want)
 			}
 			r, err := wr.Block().RawBytes()
@@ -575,7 +575,7 @@ func TestRecordBuilder_AddWarcHeader(t *testing.T) {
 	if got, want := []*nameValue(*record.WarcHeader()), []*nameValue(*expected.WarcHeader()); !equalHeaderFields(got, want) {
 		t.Errorf("header fields = %v, want %v (ignoring order)", got, want)
 	}
-	if got, want := validation, expectedValidation; !reflect.DeepEqual(got, want) {
+	if got, want := validation, expectedValidation; !equalValidation(got, want) {
 		t.Errorf("validation = %#v, want %#v", got, want)
 	}
 }

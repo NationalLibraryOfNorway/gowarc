@@ -2,8 +2,22 @@ package gowarc
 
 import (
 	"io"
+	"reflect"
+	"slices"
 	"testing"
 )
+
+func equalValidation(got, want []error) bool {
+	if (got == nil) != (want == nil) {
+		return false
+	}
+	return slices.EqualFunc(got, want, func(got, want error) bool {
+		if got == nil || want == nil {
+			return got == nil && want == nil
+		}
+		return reflect.TypeOf(got) == reflect.TypeOf(want) && got.Error() == want.Error()
+	})
+}
 
 func checkClose(t testing.TB, c io.Closer) {
 	t.Helper()

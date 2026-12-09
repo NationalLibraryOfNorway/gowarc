@@ -555,7 +555,7 @@ func TestParseWarcFields(t *testing.T) {
 			if got, want := got, tt.want; !reflect.DeepEqual(got, want) {
 				t.Errorf("got = %#v, want %#v", got, want)
 			}
-			if got, want := validation, tt.wantValidation; !reflect.DeepEqual(got, want) {
+			if got, want := validation, tt.wantValidation; !equalValidation(got, want) {
 				t.Errorf("validation = %#v, want %#v: %s", got, want, fmt.Sprintf("%v", validation))
 			}
 		})

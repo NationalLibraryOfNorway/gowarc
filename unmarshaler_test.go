@@ -997,7 +997,7 @@ func Test_unmarshaler_Unmarshal(t *testing.T) {
 				}
 			}
 
-			if got, want := validation, tt.want.validation; !reflect.DeepEqual(got, want) {
+			if got, want := validation, tt.want.validation; !equalValidation(got, want) {
 				t.Errorf("validation = %#v, want %#v: %s", got, want, fmt.Sprintf("Want:\n %s\nGot:\n %s", tt.want.validation, fmt.Sprint(validation)))
 			}
 		})
@@ -1394,8 +1394,7 @@ func BenchmarkUnmarshaler_Unmarshal_compressed(b *testing.B) {
 	r := bytes.NewReader(recordCompressed.Bytes())
 	data := bufio.NewReader(r)
 
-	b.ResetTimer()
-	for n := 0; n < b.N; n++ {
+	for b.Loop() {
 		r.Reset(recordCompressed.Bytes())
 		data.Reset(r)
 		gotRecord, _, _, _ := u.Unmarshal(data)
