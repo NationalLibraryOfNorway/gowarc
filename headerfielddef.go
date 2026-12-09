@@ -443,6 +443,11 @@ func isHeaderToken(value string) bool {
 }
 
 func parseHeaderDecimal(value string) (int64, error) {
+	if n, err := strconv.ParseUint(value, 10, 63); err == nil {
+		return int64(n), nil
+	}
+
+	// Preserve the syntax diagnostic even if an invalid digit follows an overflowing prefix.
 	if value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
 		return 0, fmt.Errorf("expected decimal digits, got %q", value)
 	}

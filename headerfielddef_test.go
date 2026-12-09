@@ -19,9 +19,36 @@ package gowarc
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestParseHeaderDecimal(t *testing.T) {
+	for value, want := range map[string]int64{
+		"0": 0, "08": 8, "9223372036854775807": math.MaxInt64,
+	} {
+		if got, err := parseHeaderDecimal(value); got != want || err != nil {
+			t.Errorf("parseHeaderDecimal(%q) = %d, %v, want %d, nil", value, got, err, want)
+		}
+	}
+
+	for _, value := range []string{"", "+1", "-1", " 1", "1 ", "1_0", "١", "92233720368547758080x"} {
+		want := fmt.Sprintf("expected decimal digits, got %q", value)
+		if got, err := parseHeaderDecimal(value); got != 0 || err == nil || err.Error() != want {
+			t.Errorf("parseHeaderDecimal(%q) = %d, %v, want 0, %q", value, got, err, want)
+		}
+	}
+
+	const overflow = "9223372036854775808"
+	got, err := parseHeaderDecimal(overflow)
+	var numErr *strconv.NumError
+	if got != math.MaxInt64 || !errors.Is(err, strconv.ErrRange) || !errors.As(err, &numErr) ||
+		numErr.Func != "ParseInt" || numErr.Num != overflow {
+		t.Errorf("parseHeaderDecimal(%q) = %d, %v, want MaxInt64 and the ParseInt range error", overflow, got, err)
+	}
+}
 
 func TestValidateHeader(t *testing.T) {
 	tests := []struct {
