@@ -81,3 +81,21 @@ func TestMemBuffer_NewWithEdgeCases(t *testing.T) {
 		t.Errorf("cap(m.bytes()) = %v, want <= %v", got, bound)
 	}
 }
+
+func TestMemBufferGrowsWithinLimit(t *testing.T) {
+	const limit = 151
+	m := newMemBuffer(limit, 0)
+	if cap(m.bytes()) != 0 {
+		t.Fatal("unhinted empty buffer reserved memory")
+	}
+	for m.hasSpace() {
+		m.writeString("abcd")
+		m.write([]byte("ef"))
+		if cap(m.bytes()) > limit {
+			t.Fatalf("capacity %d exceeds %d", cap(m.bytes()), limit)
+		}
+	}
+	if m.Size() != limit {
+		t.Fatal(m.Size())
+	}
+}

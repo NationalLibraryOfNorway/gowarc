@@ -29,10 +29,9 @@ type Option func(*options)
 
 func defaultOptions() options {
 	return options{
-		maxMemBytes:       1024 * 1024, // 1 MB
-		maxTotalBytes:     0,           // No limit
-		tmpDir:            "",          // Use OS default
-		memBufferSizeHint: 1024 * 16,   // 16 KB
+		maxMemBytes:   1024 * 1024, // 1 MB
+		maxTotalBytes: 0,           // No limit
+		tmpDir:        "",          // Use OS default
 	}
 }
 

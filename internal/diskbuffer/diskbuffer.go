@@ -32,6 +32,8 @@ const (
 )
 
 var (
+	readBuffers = sync.Pool{New: func() any { return new([readChunkSize]byte) }}
+
 	ErrReadOnly      = errors.New("diskbuffer: mutating operation attempted on read only buffer")
 	ErrClosed        = errors.New("diskbuffer: use after close")
 	errInvalidOffset = errors.New("diskbuffer: invalid offset")
@@ -282,10 +284,11 @@ func (b *buffer) ReadFrom(r io.Reader) (int64, error) {
 	if b.readOnly {
 		return 0, ErrReadOnly
 	}
-	buf := make([]byte, readChunkSize)
+	buf := readBuffers.Get().(*[readChunkSize]byte)
+	defer readBuffers.Put(buf)
 	var total int64
 	for {
-		n, err := r.Read(buf)
+		n, err := r.Read(buf[:])
 		if n > 0 {
 			m, werr := b.write(buf[:n])
 			total += int64(m)
