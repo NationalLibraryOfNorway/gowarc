@@ -62,7 +62,7 @@ type WarcRecord interface {
 	// WarcHeader returns the WARC header fields.
 	WarcHeader() *WarcFields
 
-	// Block returns the content block of the record.
+	// Block returns the content block of the record, or nil if read with [WithHeaderOnly].
 	Block() Block
 
 	// RecordId returns the WARC-Record-ID header field.
@@ -272,6 +272,9 @@ func (wr *warcRecord) Close() error {
 }
 
 func (wr *warcRecord) ToRevisitRecord(ref *RevisitRef) (WarcRecord, error) {
+	if wr.block == nil {
+		return nil, ErrBlockUnavailable
+	}
 	h := wr.headers.clone()
 
 	switch ref.Profile {
@@ -359,11 +362,18 @@ func (wr *warcRecord) Merge(record ...WarcRecord) (WarcRecord, error) {
 		return nil, ErrMergeRequiresOneRecord
 	}
 
+	if wr.block == nil {
+		return nil, ErrBlockUnavailable
+	}
 	revisit, ok := wr.block.(*revisitBlock)
 	if !ok {
 		return nil, ErrMergeWrongBlockType
 	}
 	donor := record[0]
+	donorBlock := donor.Block()
+	if donorBlock == nil {
+		return nil, ErrBlockUnavailable
+	}
 	h := wr.headers.clone()
 	merged := &warcRecord{opts: wr.opts, version: wr.version, headers: h, recordType: donor.Type()}
 	ref, _ := wr.RevisitRef()
@@ -386,7 +396,7 @@ func (wr *warcRecord) Merge(record ...WarcRecord) (WarcRecord, error) {
 	base := &baseHttpBlock{genericBlock: &genericBlock{opts: wr.opts, blockDigest: bd}, payloadDigest: pd}
 	var parse func([]byte) error
 
-	switch donor.Block().(type) {
+	switch donorBlock.(type) {
 	case HttpRequestBlock:
 		b := &httpRequestBlock{baseHttpBlock: base}
 		merged.block, parse = b, b.parseHeaders
@@ -412,7 +422,7 @@ func (wr *warcRecord) Merge(record ...WarcRecord) (WarcRecord, error) {
 	}
 	base.httpHeaderBytes = head
 	_, _ = bd.Write(head) // hash.Hash.Write always succeeds.
-	entity, err := donor.Block().(PayloadBlock).PayloadBytes()
+	entity, err := donorBlock.(PayloadBlock).PayloadBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +526,9 @@ func (wr *warcRecord) parseBlock(reader io.Reader) (validation []error, err erro
 //	[ErrWarn]: non-fatal findings are collected in validation; err is nil.
 //	[ErrFail]: the first validation failure is returned via err.
 func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
+	if wr.block == nil {
+		return nil, ErrBlockUnavailable
+	}
 	if wr.opts.errSpec > ErrIgnore || wr.opts.addMissingDigest {
 		if err = wr.Block().Cache(); err != nil {
 			return nil, err

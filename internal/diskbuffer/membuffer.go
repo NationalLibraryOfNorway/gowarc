@@ -1,8 +1,5 @@
 package diskbuffer
 
-// smallBufferSize is an initial allocation minimal capacity.
-const smallBufferSize = 512
-
 // memBuffer is the in-memory portion of a buffer.
 // Data is stored in a byte slice up to a configured limit,
 // beyond which writes spill to the file-backed portion.
@@ -17,9 +14,6 @@ func newMemBuffer(limit int64, initialCap int) *memBuffer {
 	}
 	if initialCap < 0 {
 		initialCap = 0
-	}
-	if initialCap < smallBufferSize {
-		initialCap = smallBufferSize
 	}
 	if int64(initialCap) > limit {
 		initialCap = int(limit)
@@ -41,6 +35,21 @@ func (m *memBuffer) hasSpace() bool { return int64(len(m.buf)) < m.limit }
 
 func (m *memBuffer) bytes() []byte { return m.buf }
 
+// reserve grows geometrically from the bytes actually received. Cap the
+// allocation at the memory limit even when the last write spills to disk.
+func (m *memBuffer) reserve(n int) {
+	needed := len(m.buf) + n
+	if needed <= cap(m.buf) {
+		return
+	}
+	current := cap(m.buf)
+	growth := min(int64(current), m.limit-int64(current))
+	size := max(needed, current+int(growth))
+	buf := make([]byte, len(m.buf), size)
+	copy(buf, m.buf)
+	m.buf = buf
+}
+
 // write appends p to the buffer, truncating to the remaining capacity.
 // It returns the number of bytes written.
 func (m *memBuffer) write(p []byte) int {
@@ -54,6 +63,7 @@ func (m *memBuffer) write(p []byte) int {
 	if int64(len(p)) > free {
 		p = p[:int(free)]
 	}
+	m.reserve(len(p))
 	m.buf = append(m.buf, p...)
 	return len(p)
 }
@@ -68,6 +78,7 @@ func (m *memBuffer) writeString(s string) int {
 	if int64(len(s)) > free {
 		s = s[:int(free)]
 	}
+	m.reserve(len(s))
 	m.buf = append(m.buf, s...)
 	return len(s)
 }

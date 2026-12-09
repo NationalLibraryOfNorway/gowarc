@@ -534,3 +534,80 @@ func Test_writeRecord_RawBytesError(t *testing.T) {
 		t.Errorf("err: expected an error")
 	}
 }
+
+// prefixWriter accepts up to limit bytes, then returns the specified error.
+type prefixWriter struct {
+	bytes []byte
+	limit int
+	err   error
+}
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.limit-len(w.bytes))
+	w.bytes = append(w.bytes, p[:n]...)
+	if n < len(p) {
+		return n, w.err
+	}
+	return n, nil
+}
+
+func TestMarshalHTTPPartialWrites(t *testing.T) {
+	const head = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
+	const raw = head + "hello"
+	rec := captureHTTP(t, Response, raw)
+	m := NewMarshaler()
+	var full bytes.Buffer
+	if _, _, err := m.Marshal(&full, rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(full.Bytes(), []byte(raw))
+	if start < 0 || full.String()[start:] != raw+"\r\n\r\n" {
+		t.Fatal("incorrect serialized block")
+	}
+	for _, limit := range []int{start + 2, start + len(head) + 2} {
+		for _, writeErr := range []error{nil, io.ErrClosedPipe} {
+			w := &prefixWriter{limit: limit, err: writeErr}
+			_, n, err := m.Marshal(w, rec, 0)
+			want := writeErr
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if err != want || n != int64(limit) || !bytes.Equal(w.bytes, full.Bytes()[:limit]) {
+				t.Errorf("limit %d: wrote %d bytes, error %v, want %v", limit, n, err, want)
+			}
+		}
+	}
+}
+
+// wrappedBlock exercises the public RawBytes fallback with a custom block type.
+type wrappedBlock struct{ Block }
+
+func TestWriteBlockContentHTTP(t *testing.T) {
+	for _, head := range []string{"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"} {
+		for _, body := range []string{"", "content"} {
+			for _, custom := range []bool{false, true} {
+				raw := head + body
+				bd, _ := newDigest("sha1", Base32)
+				pd, _ := newDigest("sha1", Base32)
+				block, _, err := newHttpBlock(newOptions(), &WarcFields{}, strings.NewReader(raw), bd, pd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var src Block = block
+				if custom {
+					src = wrappedBlock{block}
+				}
+				var out bytes.Buffer
+				n, err := writeBlockContent(&out, src)
+				if err != nil || n != int64(len(raw)) || out.String() != raw {
+					t.Fatalf("serialized %q, count %d, error %v", out.String(), n, err)
+				}
+				n, err = writeBlockContent(&out, src)
+				if err != errContentReAccessed || n != 0 || out.String() != raw {
+					t.Fatalf("one-shot body reopened: count %d, error %v", n, err)
+				}
+				checkClose(t, block)
+			}
+		}
+	}
+}

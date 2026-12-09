@@ -896,7 +896,7 @@ func TestBuffer_ConcurrentWrites(t *testing.T) {
 			} {
 				go func() {
 					<-start
-					for i := 0; i < 100; i++ {
+					for range 100 {
 						n, err := write()
 						if err != nil {
 							results <- err
@@ -940,7 +940,7 @@ func TestBuffer_AlternatingWriteRead(t *testing.T) {
 	bb := New()
 	defer bb.Close()
 
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		// Write
 		data := []byte{byte(i)}
 		_, err := bb.Write(data)
@@ -956,7 +956,7 @@ func TestBuffer_AlternatingWriteRead(t *testing.T) {
 	}
 
 	// Read back
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		buf := make([]byte, 1)
 		n, err := bb.Read(buf)
 		if err != nil {
@@ -1108,7 +1108,7 @@ func TestBuffer_BinaryData(t *testing.T) {
 
 	// Binary data with all byte values
 	data := make([]byte, 256)
-	for i := 0; i < 256; i++ {
+	for i := range data {
 		data[i] = byte(i)
 	}
 
@@ -1272,7 +1272,7 @@ func TestBuffer_WriteByte(t *testing.T) {
 	bb := New()
 	defer bb.Close()
 
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		err := bb.WriteByte(byte('a' + i))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)

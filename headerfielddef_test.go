@@ -19,9 +19,36 @@ package gowarc
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestParseHeaderDecimal(t *testing.T) {
+	for value, want := range map[string]int64{
+		"0": 0, "08": 8, "9223372036854775807": math.MaxInt64,
+	} {
+		if got, err := parseHeaderDecimal(value); got != want || err != nil {
+			t.Errorf("parseHeaderDecimal(%q) = %d, %v, want %d, nil", value, got, err, want)
+		}
+	}
+
+	for _, value := range []string{"", "+1", "-1", " 1", "1 ", "1_0", "١", "92233720368547758080x"} {
+		want := fmt.Sprintf("expected decimal digits, got %q", value)
+		if got, err := parseHeaderDecimal(value); got != 0 || err == nil || err.Error() != want {
+			t.Errorf("parseHeaderDecimal(%q) = %d, %v, want 0, %q", value, got, err, want)
+		}
+	}
+
+	const overflow = "9223372036854775808"
+	got, err := parseHeaderDecimal(overflow)
+	var numErr *strconv.NumError
+	if got != math.MaxInt64 || !errors.Is(err, strconv.ErrRange) || !errors.As(err, &numErr) ||
+		numErr.Func != "ParseInt" || numErr.Num != overflow {
+		t.Errorf("parseHeaderDecimal(%q) = %d, %v, want MaxInt64 and the ParseInt range error", overflow, got, err)
+	}
+}
 
 func TestValidateHeader(t *testing.T) {
 	tests := []struct {
@@ -407,5 +434,25 @@ func TestCheckLegal_FieldNotInSpec(t *testing.T) {
 	}
 	if got := shouldValidate; got {
 		t.Errorf("shouldValidate = %v, want false", got)
+	}
+}
+
+func TestDuplicateValidationOrder(t *testing.T) {
+	header := specTestHeader(Response)
+	header.Set(ContentLength, "bad")
+	header.Add("cOnTeNt-LeNgTh", "0")
+	header.Add(WarcConcurrentTo, "<urn:example:a>")
+	header.Add(WarcConcurrentTo, "<urn:example:b>")
+	header.Add("X-Extension", "1")
+	header.Add("x-extension", "2")
+	valueErr := newHeaderFieldError(ContentLength, "expected decimal digits, got \"bad\"")
+	duplicate := newHeaderFieldError(ContentLength, "field occurs more than once")
+	_, warnings, err := validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrWarn)))
+	if err != nil || !equalValidation(warnings, []error{valueErr, duplicate, duplicate}) {
+		t.Fatalf("warnings %v, error %v", warnings, err)
+	}
+	_, warnings, err = validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrFail)))
+	if len(warnings) != 0 || !equalValidation([]error{err}, []error{valueErr}) {
+		t.Fatalf("strict warnings %v, error %v", warnings, err)
 	}
 }

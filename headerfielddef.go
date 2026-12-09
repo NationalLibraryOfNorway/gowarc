@@ -82,7 +82,7 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 				}
 			}
 
-			if !def.repeatable && len(wf.GetAll(name)) > 1 {
+			if !def.repeatable && wf.hasDuplicate(name) {
 				switch opts.errSpec {
 				case ErrWarn:
 					validation = append(validation, newHeaderFieldError(name, "field occurs more than once"))
@@ -136,7 +136,7 @@ func resolveRecordType(wf *WarcFields, opts *warcRecordOptions) (rt RecordType, 
 	typeFieldNameLc := "warc-type"
 	var typeField string
 	for _, f := range *wf {
-		if lowerASCII(f.Name) == typeFieldNameLc {
+		if f.Name == WarcType || (len(f.Name) == len(WarcType) && lowerASCII(f.Name) == typeFieldNameLc) {
 			typeField = f.Value
 			break
 		}
@@ -272,11 +272,13 @@ var fieldDefs = []fieldDef{
 		0}, // Browsertrix extension field
 }
 
-// Map lower case header name to field definition
+// Index both canonical and lowercase names.
+var canonicalHdrNameToDef = make(map[string]fieldDef)
 var lcHdrNameToDef = make(map[string]fieldDef)
 
 func init() {
 	for _, fd := range fieldDefs {
+		canonicalHdrNameToDef[fd.name] = fd
 		lcHdrNameToDef[strings.ToLower(fd.name)] = fd
 	}
 }
@@ -308,8 +310,10 @@ func lowerASCII(s string) string {
 }
 
 func normalizeName(name string) (string, fieldDef) {
-	lcName := lowerASCII(name)
-	if f, ok := lcHdrNameToDef[lcName]; ok {
+	if f, ok := canonicalHdrNameToDef[name]; ok {
+		return f.name, f
+	}
+	if f, ok := lcHdrNameToDef[lowerASCII(name)]; ok {
 		return f.name, f
 	}
 	return http.CanonicalHeaderKey(name), lcHdrNameToDef[""]
@@ -443,6 +447,11 @@ func isHeaderToken(value string) bool {
 }
 
 func parseHeaderDecimal(value string) (int64, error) {
+	if n, err := strconv.ParseUint(value, 10, 63); err == nil {
+		return int64(n), nil
+	}
+
+	// Preserve the syntax diagnostic even if an invalid digit follows an overflowing prefix.
 	if value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
 		return 0, fmt.Errorf("expected decimal digits, got %q", value)
 	}

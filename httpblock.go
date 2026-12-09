@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httputil"
+	"sync"
 
 	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
 	"golang.org/x/net/http/httpguts"
@@ -122,6 +123,24 @@ func (block *baseHttpBlock) RawBytes() (io.Reader, error) {
 		return nil, err
 	}
 	return io.MultiReader(bytes.NewReader(block.httpHeaderBytes), r), nil
+}
+
+var httpCopyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+// writeRaw writes the archived HTTP message without the WARC record separator.
+func (block *baseHttpBlock) writeRaw(w io.Writer) (int64, error) {
+	body, err := block.rawBody()
+	if err != nil {
+		return 0, err
+	}
+	n, err := bytes.NewReader(block.httpHeaderBytes).WriteTo(w)
+	if err != nil {
+		return n, err
+	}
+	buf := httpCopyBuffers.Get().(*[32 << 10]byte)
+	defer httpCopyBuffers.Put(buf)
+	m, err := io.CopyBuffer(w, body, buf[:])
+	return n + m, err
 }
 
 func (block *baseHttpBlock) BlockDigest() string {
@@ -373,16 +392,14 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 // digestChunkedBody hashes the stored message for the block digest and the
 // transfer-decoded bytes for the payload digest. Raw access retains the complete stored body.
 func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
-	if !block.IsCached() {
-		buf := diskbuffer.New(block.opts.bufferOptions...)
-		if _, err := buf.ReadFrom(block.payload); err != nil {
-			_ = buf.Close()
-			return err
-		}
-		block.payload = buf
+	var cache diskbuffer.Buffer
+	var raw io.Reader
+	if block.IsCached() {
+		raw = io.TeeReader(block.payload, block.blockDigest)
+	} else {
+		cache = diskbuffer.New(block.opts.bufferOptions...)
+		raw = &stickyReader{r: io.TeeReader(block.payload, io.MultiWriter(cache, block.blockDigest))}
 	}
-
-	raw := io.TeeReader(block.payload, block.blockDigest)
 	decoder := newChunkedEntity(raw, block.truncated)
 	n, framingErr := io.Copy(block.payloadDigest, decoder)
 	block.decodedLength = n
@@ -390,7 +407,13 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 	// The decoder can stop before the end of a malformed message.
 	// Include all remaining stored bytes in the block digest.
 	if _, err := io.Copy(io.Discard, raw); err != nil {
+		if cache != nil {
+			_ = cache.Close()
+		}
 		return err
+	}
+	if cache != nil {
+		block.payload = cache
 	}
 	block.blockDigestString = block.blockDigest.format()
 	if wf.Has(WarcSegmentNumber) {
@@ -406,6 +429,22 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 	}
 	block.payloadDigestString = block.payloadDigest.format()
 	return nil
+}
+
+// stickyReader preserves source and cache errors for the final raw drain,
+// even if the decoder has already consumed or translated the error.
+type stickyReader struct {
+	r   io.Reader
+	err error
+}
+
+func (r *stickyReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.r.Read(p)
+	r.err = err
+	return n, err
 }
 
 // chunkedEntity shares the buffered input with the chunk reader so that

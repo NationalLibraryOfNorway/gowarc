@@ -396,7 +396,7 @@ func TestSprintt_LargeFormat(t *testing.T) {
 	format := ""
 	params := make(map[string]any)
 
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		key := "var" + string(rune('0'+i%10))
 		format += "%{" + key + "}s "
 		params[key] = "value"

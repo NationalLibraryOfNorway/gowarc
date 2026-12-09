@@ -45,3 +45,31 @@ func BenchmarkChunkedDigest(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkStreamedChunkedNext(b *testing.B) {
+	for _, size := range []int{4 << 10, 8 << 20} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			chunk := strings.Repeat("x", min(size, 32<<10))
+			frame := fmt.Sprintf("%x\r\n%s\r\n", len(chunk), chunk)
+			raw := "HTTP/1.1 200 OK\r\n" + chunkHead + strings.Repeat(frame, size/len(chunk)) + "0\r\nX-Result: ok\r\n\r\n"
+			wire := headerOnlyWire("response", "application/http", fmt.Sprintf("Content-Length: %d\r\n", len(raw)), raw) + "\r\n\r\n"
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			for b.Loop() {
+				r, err := NewWarcFileReaderFromStream(strings.NewReader(wire), 0, WithDefaultDigestAlgorithm("sha1"))
+				if err != nil {
+					b.Fatal(err)
+				}
+				rec, err := r.Next()
+				if err != nil {
+					b.Fatal(err)
+				}
+				if rec.WarcRecord.Block().(HttpBlock).PayloadLength() != int64(size) {
+					b.Fatal("wrong payload length")
+				}
+				checkClose(b, rec)
+				checkClose(b, r)
+			}
+		})
+	}
+}
