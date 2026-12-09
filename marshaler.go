@@ -45,6 +45,10 @@ func (m *defaultMarshaler) Marshal(w io.Writer, record WarcRecord, maxSize int64
 }
 
 func (m *defaultMarshaler) writeRecord(w io.Writer, record WarcRecord) (int64, error) {
+	block := record.Block()
+	if block == nil {
+		return 0, ErrBlockUnavailable
+	}
 	var bytesWritten int64
 
 	// Write WARC record version
@@ -74,7 +78,7 @@ func (m *defaultMarshaler) writeRecord(w io.Writer, record WarcRecord) (int64, e
 	}
 
 	// Write WARC content
-	r, err := record.Block().RawBytes()
+	r, err := block.RawBytes()
 	if err != nil {
 		return bytesWritten, err
 	}

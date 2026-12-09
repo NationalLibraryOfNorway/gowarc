@@ -24,6 +24,10 @@ import (
 // Sentinel errors for common conditions.
 // These can be matched with [errors.Is].
 var (
+	// ErrBlockUnavailable is returned by operations that require a content block
+	// when the record was read with [WithHeaderOnly].
+	ErrBlockUnavailable = errors.New("gowarc: record block unavailable")
+
 	// ErrNotRevisitRecord is returned when a revisit-only operation is attempted on a non-revisit record.
 	ErrNotRevisitRecord = errors.New("gowarc: not a revisit record")
 

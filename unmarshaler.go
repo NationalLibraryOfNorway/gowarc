@@ -205,54 +205,31 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 		recordType: rt,
 	}
 
-	record.closer = func() error {
-		if record.block != nil {
-			return record.block.Close()
-		}
-		return nil
-	}
-
 	defer func() {
-		if err != nil && record != nil {
+		if err != nil {
 			if cerr := record.Close(); cerr != nil {
 				err = errors.Join(err, cerr)
 			}
 		}
 	}()
 
-	length, _ := record.headers.GetInt64(ContentLength)
-	content := countingreader.NewLimited(r, length)
-
-	var blockValidation []error
-	blockValidation, err = record.parseBlock(content)
-	validation = append(validation, blockValidation...)
-	if err != nil {
-		return
+	if u.opts.headerOnly {
+		err = drainBlock(r, wf)
+	} else {
+		var blockValidation []error
+		blockValidation, err = record.readBlock(r)
+		validation = append(validation, blockValidation...)
 	}
-
-	var digestValidation []error
-	digestValidation, err = record.ValidateDigest()
-	validation = append(validation, digestValidation...)
-	if err != nil {
-		return
-	}
-
-	// Preserve HTTP bodies before advancing the shared stream, even when
-	// validation is disabled.
-	if _, ok := record.block.(HttpBlock); ok && content.N() < length {
-		if err = record.block.Cache(); err != nil {
-			return
-		}
-	}
-
-	// Discard any remaining bytes in block not read by parseBlock
-	_, err = io.Copy(io.Discard, content)
 	if err != nil {
 		return
 	}
 
 	// Validate end of record marker
 	buf, vErr = r.Peek(4)
+	if u.opts.headerOnly && vErr != nil && !errors.Is(vErr, io.EOF) {
+		err = vErr
+		return
+	}
 	if bytes.Equal(buf, crlfcrlf) {
 		_, _ = r.Discard(4)
 	} else if len(buf) == 0 {
@@ -266,6 +243,8 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	} else if len(buf) < 4 {
 		vErr = fmt.Errorf("too few bytes in end of record marker. Expected %q, was %q", crlfcrlf, buf)
 		_, _ = r.Discard(len(buf))
+	} else if u.opts.headerOnly {
+		vErr = fmt.Errorf("invalid end of record marker. Expected %q, was %q", crlfcrlf, buf)
 	} else if err == io.EOF {
 		vErr = fmt.Errorf("unexpected end of record. Expected %q, was %q", crlfcrlf, buf)
 		_, _ = r.Discard(len(buf))
@@ -293,4 +272,56 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 
 	rec = record
 	return
+}
+
+func (record *warcRecord) readBlock(r io.Reader) ([]error, error) {
+	record.closer = func() error {
+		if record.block != nil {
+			return record.block.Close()
+		}
+		return nil
+	}
+
+	length, _ := record.headers.GetInt64(ContentLength)
+	content := countingreader.NewLimited(r, length)
+	validation, err := record.parseBlock(content)
+	if err != nil {
+		return validation, err
+	}
+
+	digestValidation, err := record.ValidateDigest()
+	validation = append(validation, digestValidation...)
+	if err != nil {
+		return validation, err
+	}
+
+	// Preserve HTTP bodies before advancing the shared stream, even when
+	// validation is disabled.
+	if _, ok := record.block.(HttpBlock); ok && content.N() < length {
+		if err := record.block.Cache(); err != nil {
+			return validation, err
+		}
+	}
+
+	// Discard any remaining bytes in block not read by parseBlock.
+	_, err = io.Copy(io.Discard, content)
+	return validation, err
+}
+
+func drainBlock(r io.Reader, headers *WarcFields) error {
+	length, err := parseHeaderDecimal(headers.Get(ContentLength))
+	if err != nil {
+		return newHeaderFieldError(ContentLength, err.Error())
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(r, length))
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	if n != length {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return errors.Join(&ContentLengthError{Expected: length, Actual: n}, err)
+	}
+	return err
 }

@@ -30,6 +30,7 @@ type warcRecordOptions struct {
 	errUnknownRecordType     ErrorPolicy
 	errBlock                 ErrorPolicy
 	skipParseBlock           bool
+	headerOnly               bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
 	addMissingContentLength  bool
@@ -271,6 +272,21 @@ func WithFixWarcFieldsBlockErrors(fixWarcFieldsBlockErrors bool) WarcRecordOptio
 func WithSkipParseBlock() WarcRecordOption {
 	return func(o *warcRecordOptions) {
 		o.skipParseBlock = true
+	}
+}
+
+// WithHeaderOnly makes readers parse WARC headers and discard the content block.
+// It applies to [NewUnmarshaler], [NewWarcFileReader], and [NewWarcFileReaderFromStream].
+//
+// Header and record delimiter validation follow the configured policies. An
+// unusable Content-Length or a short block is a fatal error under any policy.
+// Gzip members are decompressed and their trailers are verified.
+//
+// The returned record's [WarcRecord.Block] is nil. Block parsing, caching,
+// digest validation, and repairs that require the block are skipped.
+func WithHeaderOnly() WarcRecordOption {
+	return func(o *warcRecordOptions) {
+		o.headerOnly = true
 	}
 }
 
