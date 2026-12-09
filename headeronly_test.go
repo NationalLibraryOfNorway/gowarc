@@ -55,12 +55,12 @@ func TestWithHeaderOnlyOffsets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer full.Close()
+			defer checkClose(t, full)
 			scan, err := NewWarcFileReaderFromStream(bytes.NewReader(raw), int64(len(prefix)), WithHeaderOnly())
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer scan.Close()
+			defer checkClose(t, scan)
 
 			offset := int64(len(prefix))
 			for _, size := range []int{len(a), len(b)} {
