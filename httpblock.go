@@ -25,6 +25,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httputil"
+	"sync"
 
 	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
 	"golang.org/x/net/http/httpguts"
@@ -122,6 +123,24 @@ func (block *baseHttpBlock) RawBytes() (io.Reader, error) {
 		return nil, err
 	}
 	return io.MultiReader(bytes.NewReader(block.httpHeaderBytes), r), nil
+}
+
+var httpCopyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+// writeRaw writes the archived HTTP message without the WARC record separator.
+func (block *baseHttpBlock) writeRaw(w io.Writer) (int64, error) {
+	body, err := block.rawBody()
+	if err != nil {
+		return 0, err
+	}
+	n, err := bytes.NewReader(block.httpHeaderBytes).WriteTo(w)
+	if err != nil {
+		return n, err
+	}
+	buf := httpCopyBuffers.Get().(*[32 << 10]byte)
+	defer httpCopyBuffers.Put(buf)
+	m, err := io.CopyBuffer(w, body, buf[:])
+	return n + m, err
 }
 
 func (block *baseHttpBlock) BlockDigest() string {
