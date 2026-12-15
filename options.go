@@ -32,6 +32,8 @@ type warcRecordOptions struct {
 	skipParseBlock           bool
 	headerOnly               bool
 	recordRecovery           bool
+	rawBlockFallback         bool
+	explicitSkip             bool
 	partialRecords           bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
@@ -95,7 +97,9 @@ func newOptions(opts ...WarcRecordOption) *warcRecordOptions {
 	for _, opt := range opts {
 		opt.apply(&o)
 	}
-
+	if o.rawBlockFallback && !o.explicitSkip {
+		o.skipParseBlock = false
+	}
 	if !o.digestEncodingSet {
 		o.defaultDigestEncoding = recommendedEncoding(o.defaultDigestAlgorithm)
 	}
@@ -274,8 +278,18 @@ func WithFixWarcFieldsBlockErrors(fixWarcFieldsBlockErrors bool) WarcRecordOptio
 // This implies that no payload digest can be computed.
 func WithSkipParseBlock() WarcRecordOption {
 	return func(o *warcRecordOptions) {
+		o.explicitSkip = true
 		o.skipParseBlock = true
 	}
+}
+
+// WithRawBlockFallback preserves complete blocks whose embedded content
+// cannot be parsed. A [RawBlockFallbackError] finding accompanies the generic
+// block. The stored bytes remain available via [Block.RawBytes] until Close.
+// This enables content parsing even with [WithNoValidation], unless explicitly
+// skipped with [WithSkipParseBlock]. Incompatible with [WithHeaderOnly].
+func WithRawBlockFallback() WarcRecordOption {
+	return func(o *warcRecordOptions) { o.rawBlockFallback = true }
 }
 
 // WithPartialRecords retains the available bytes of an incomplete record
@@ -305,7 +319,7 @@ func WithRecordRecovery() WarcRecordOption {
 // It applies to [NewUnmarshaler], [NewWarcFileReader], and [NewWarcFileReaderFromStream].
 //
 // An unusable Content-Length or a short block is fatal.
-// [WithPartialRecords] requires
+// [WithPartialRecords] and [WithRawBlockFallback] require
 // access to the content block and are incompatible with header-only reads.
 // Gzip members are decompressed and their trailers are verified.
 //
@@ -349,6 +363,7 @@ func WithStrictValidation() WarcRecordOption {
 		o.errSpec = ErrFail
 		o.errUnknownRecordType = ErrFail
 		o.skipParseBlock = false
+		o.explicitSkip = false
 	}
 }
 

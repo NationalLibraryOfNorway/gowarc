@@ -32,6 +32,9 @@ func (e *IncompleteRecordError) Error() string { return e.Err.Error() }
 func (e *IncompleteRecordError) Unwrap() error { return e.Err }
 
 func (o *warcRecordOptions) readerError() error {
+	if o.headerOnly && o.rawBlockFallback {
+		return errors.New("gowarc: WithRawBlockFallback requires a full record read")
+	}
 	if o.headerOnly && o.partialRecords {
 		return errors.New("gowarc: WithPartialRecords requires a full record read")
 	}
@@ -156,4 +159,33 @@ func (f *recordFrame) partialRecord(incomplete *IncompleteRecordError) (WarcReco
 	wr.block = newGenericBlock(wr.opts, f.raw, d)
 	wr.incomplete = incomplete
 	return wr, incomplete
+}
+
+// RawBlockFallbackError reports failure to interpret a complete content block.
+// The record retains the original bytes and has no verified payload digest.
+type RawBlockFallbackError struct{ Err error }
+
+func (e *RawBlockFallbackError) Error() string { return "retained raw block: " + e.Err.Error() }
+func (e *RawBlockFallbackError) Unwrap() error { return e.Err }
+
+// useRawBlock discards partial parser state and hashes the original bytes.
+// Read explicitly so that a temporary file failure cannot become a digest.
+func (wr *warcRecord) useRawBlock(stored diskbuffer.Buffer) error {
+	if _, err := stored.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	d, err := newDigestFromField(wr, WarcBlockDigest)
+	if err != nil {
+		return err
+	}
+	block := newGenericBlock(wr.opts, stored, d)
+	raw, err := block.RawBytes()
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(io.Discard, raw); err != nil {
+		return err
+	}
+	wr.block = block
+	return nil
 }

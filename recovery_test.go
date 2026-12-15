@@ -6,7 +6,9 @@ package gowarc
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -49,7 +51,7 @@ func TestIncompleteRecord(t *testing.T) {
 		{"gzip missing marker", string(headerOnlyGzip(t, start+"block")), "block", RecordTerminator},
 		{"gzip trailer", string(compressed[:len(compressed)-3]), "block", GzipTrailer},
 	} {
-		for _, mode := range []string{"default", "partial", "header-only"} {
+		for _, mode := range []string{"default", "partial", "header-only", "raw fallback"} {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				const base = 42
 				dir := t.TempDir()
@@ -60,6 +62,8 @@ func TestIncompleteRecord(t *testing.T) {
 					opts = append(opts, WithPartialRecords())
 				case "header-only":
 					opts = append(opts, WithHeaderOnly())
+				case "raw fallback":
+					opts = append(opts, WithRawBlockFallback())
 				}
 				r, err := NewWarcFileReaderFromStream(input, base, opts...)
 				if err != nil {
@@ -125,7 +129,7 @@ func TestIncompleteRecordExcludesReadAndIntegrityFailures(t *testing.T) {
 	bad := headerOnlyGzip(t, framingRecord())
 	bad[len(bad)-8] ^= 1
 	storage := errors.New("storage failure")
-	for _, opts := range [][]WarcRecordOption{nil, {WithPartialRecords()}} {
+	for _, opts := range [][]WarcRecordOption{nil, {WithPartialRecords()}, {WithRawBlockFallback(), WithPartialRecords()}} {
 		for _, tc := range []struct {
 			data          string
 			readErr, want error
@@ -211,7 +215,7 @@ func TestPartialHTTPPreservesMetadata(t *testing.T) {
 	partial := buf.String()
 	checkClose(t, w)
 	for _, input := range []string{wire, partial} {
-		r, err := NewWarcFileReaderFromStream(strings.NewReader(input), 0, WithPartialRecords(), WithFixContentLength(true), WithFixDigest(true), WithAddMissingDigest(true))
+		r, err := NewWarcFileReaderFromStream(strings.NewReader(input), 0, WithPartialRecords(), WithRawBlockFallback(), WithFixContentLength(true), WithFixDigest(true), WithAddMissingDigest(true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,5 +261,101 @@ func TestPartialRecordRequiresTrustworthyLength(t *testing.T) {
 		if rec != nil || !errors.As(err, &field) {
 			t.Errorf("fields %q: %v %v", fields, rec, err)
 		}
+	}
+}
+
+func TestRawBlockFallback(t *testing.T) {
+	const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+	const valid = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	for _, tc := range []struct {
+		name, kind, media, body string
+	}{
+		{"short HTTP", "response", ApplicationHttp, "bad"},
+		{"malformed HTTP", "response", ApplicationHttp, "HTTP/1.1 broken\r\n\r\nhello"},
+		{"missing header separator", "request", ApplicationHttp, "GET / HTTP/1.1\r\n"},
+		{"incomplete chunk", "response", ApplicationHttp, chunked + "5\r\nabc"},
+		{"malformed fields", "metadata", ApplicationWarcFields, "not a field\r\n\r\n"},
+	} {
+		for _, policy := range []WarcRecordOption{WithNoValidation(), WithStrictValidation()} {
+			t.Run(tc.name, func(t *testing.T) {
+				makeWire := func(kind, media, body string) string {
+					return headerOnlyWire(kind, media, fmt.Sprintf("Content-Length: %d\r\n", len(body)), body) + "\r\n\r\n"
+				}
+				wire := makeWire(tc.kind, tc.media, tc.body)
+				second := makeWire("response", ApplicationHttp, valid)
+				opts := []WarcRecordOption{WithRawBlockFallback(), policy, WithBufferMaxMemBytes(1), WithAddMissingDigest(true), WithFixSyntaxErrors(true)}
+				input := string(headerOnlyGzip(t, wire)) + second
+				reader, err := NewWarcFileReaderFromStream(strings.NewReader(input), 0, opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, reader)
+				rec, err := reader.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, rec)
+				var fallback *RawBlockFallbackError
+				if !errors.As(errors.Join(rec.Validation...), &fallback) {
+					t.Fatalf("missing fallback: %v", rec.Validation)
+				}
+				if _, ok := rec.WarcRecord.Block().(PayloadBlock); ok {
+					t.Fatal("unexpected payload")
+				}
+				h := rec.WarcRecord.WarcHeader()
+				if h.Has(WarcPayloadDigest) || h.Get(WarcBlockDigest) != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(tc.body))) {
+					t.Fatal(h)
+				}
+				if _, err := rec.WarcRecord.CreateRevisitRef(ProfileIdenticalPayloadDigestV1_1); !errors.Is(err, ErrMissingPayloadDigest) {
+					t.Fatal(err)
+				}
+				healthy, err := reader.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, healthy)
+				if _, ok := healthy.WarcRecord.Block().(HttpResponseBlock); !ok || len(healthy.Validation) != 0 {
+					t.Fatalf("healthy block: %T, %v", healthy.WarcRecord.Block(), healthy.Validation)
+				}
+				checkRaw(t, healthy.WarcRecord, valid)
+				checkRaw(t, rec.WarcRecord, tc.body)
+				var serialized bytes.Buffer
+				if _, _, err := NewMarshaler().Marshal(&serialized, rec.WarcRecord, 0); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasSuffix(serialized.String(), "\r\n\r\n"+tc.body+"\r\n\r\n") {
+					t.Fatal("stored block changed")
+				}
+			})
+		}
+	}
+}
+
+func TestRawFallbackFailureBoundaries(t *testing.T) {
+	wire := headerOnlyWire("response", ApplicationHttp, "Content-Length: 3\r\n", "bad") + "\r\n\r\n"
+	if _, err := NewWarcFileReaderFromStream(strings.NewReader(wire), 0, WithHeaderOnly(), WithRawBlockFallback()); err == nil {
+		t.Fatal("expected incompatible options")
+	}
+	u := NewUnmarshaler(WithRawBlockFallback(), WithPartialRecords(), WithBufferMaxMemBytes(1), WithBufferTmpDir(t.TempDir()+"/missing"))
+	rec, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(wire)))
+	if rec != nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost buffer error: %v", err)
+	}
+	u = NewUnmarshaler(WithRawBlockFallback(), WithSkipParseBlock(), WithNoValidation())
+	rec, _, validation, err := u.Unmarshal(bufio.NewReader(strings.NewReader(wire)))
+	if err != nil || len(validation) != 0 {
+		t.Fatalf("explicit skip: %v %v", validation, err)
+	}
+	checkRaw(t, rec, "bad")
+	checkClose(t, rec)
+	bad := strings.Replace(wire, "Content-Length: 3", "WARC-Block-Digest: sha256:"+strings.Repeat("0", 64)+"\r\nContent-Length: 3", 1)
+	_, _, _, err = NewUnmarshaler(WithRawBlockFallback(), WithStrictValidation()).Unmarshal(bufio.NewReader(strings.NewReader(bad)))
+	var digest *DigestError
+	if !errors.As(err, &digest) {
+		t.Fatalf("lost strict digest error: %v", err)
+	}
+	_, _, _, err = NewUnmarshaler(WithRawBlockFallback()).Unmarshal(bufio.NewReader(strings.NewReader(wire[:len(wire)-5])))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("lost truncation: %v", err)
 	}
 }

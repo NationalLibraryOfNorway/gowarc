@@ -35,7 +35,8 @@ import (
 // Unmarshal parses the WARC record from the given reader and returns:
 //   - record: the parsed [WarcRecord]. May be nil if a fatal error occurred.
 //   - offset: the number of bytes that were discarded before the start of the record was found.
-//   - validation: warnings from [ErrWarn] policies and any [SkippedBytesError] from recovery.
+//   - validation: warnings from [ErrWarn] policies and any [SkippedBytesError]
+//     or [RawBlockFallbackError] from recovery.
 //   - err: a fatal error, if any. A nil err does not imply the record is fully valid;
 //     check the validation slice for warnings.
 //
@@ -283,7 +284,7 @@ func (u *unmarshaler) readFrame(b *bufio.Reader, isGzip bool, frame *recordFrame
 	}
 
 	frame.record = record
-	if u.opts.partialRecords {
+	if u.opts.partialRecords || u.opts.rawBlockFallback {
 		err = frame.storeBlock(r)
 	} else if u.opts.headerOnly {
 		err = drainBlock(r, wf)

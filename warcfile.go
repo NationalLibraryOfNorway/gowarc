@@ -636,7 +636,8 @@ type Record struct {
 	// Size is the number of bytes consumed by the record in the file,
 	// including headers, payload, and framing (e.g. gzip envelope).
 	Size int64
-	// Validation includes [ErrWarn] findings and any [SkippedBytesError] from recovery.
+	// Validation includes [ErrWarn] findings and any [SkippedBytesError]
+	// or [RawBlockFallbackError] from recovery.
 	// Recovery findings are reported even with [WithNoValidation].
 	Validation []error
 }
