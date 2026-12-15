@@ -27,7 +27,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
 )
 
 const (
@@ -228,12 +228,14 @@ const (
 )
 
 type warcRecord struct {
-	opts       *warcRecordOptions
-	version    *WarcVersion
-	headers    *WarcFields
-	recordType RecordType
-	block      Block
-	closer     func() error
+	opts        *warcRecordOptions
+	version     *WarcVersion
+	headers     *WarcFields
+	recordType  RecordType
+	block       Block
+	closer      func() error
+	rawFallback bool
+	incomplete  *IncompleteRecordError
 }
 
 func (wr *warcRecord) Version() *WarcVersion { return wr.version }
@@ -272,6 +274,9 @@ func (wr *warcRecord) Close() error {
 }
 
 func (wr *warcRecord) ToRevisitRecord(ref *RevisitRef) (WarcRecord, error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
 	if wr.block == nil {
 		return nil, ErrBlockUnavailable
 	}
@@ -279,6 +284,9 @@ func (wr *warcRecord) ToRevisitRecord(ref *RevisitRef) (WarcRecord, error) {
 
 	switch ref.Profile {
 	case ProfileIdenticalPayloadDigestV1_0, ProfileIdenticalPayloadDigestV1_1:
+		if wr.rawFallback {
+			return nil, ErrMissingPayloadDigest
+		}
 		b, parsedHTTP := wr.block.(HttpBlock)
 		if parsedHTTP && b.HasTrailers() {
 			return nil, ErrRevisitHasTrailers
@@ -339,6 +347,12 @@ func (wr *warcRecord) RevisitRef() (*RevisitRef, error) {
 }
 
 func (wr *warcRecord) CreateRevisitRef(profile string) (*RevisitRef, error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
+	if wr.rawFallback && (profile == ProfileIdenticalPayloadDigestV1_0 || profile == ProfileIdenticalPayloadDigestV1_1) {
+		return nil, ErrMissingPayloadDigest
+	}
 	if wr.recordType == Revisit {
 		return nil, ErrIsRevisitRecord
 	}
@@ -478,7 +492,26 @@ func writeRevisitEntity(buf io.Writer, base *baseHttpBlock, entity io.Reader, ch
 	return nil
 }
 
-func (wr *warcRecord) parseBlock(reader io.Reader) (validation []error, err error) {
+// Only embedded content parsers request fallback. Storage, digest and
+// record framing errors must propagate unchanged.
+func (wr *warcRecord) parseBlock(reader io.Reader) ([]error, error) {
+	validation, err := wr.parseContent(reader)
+	finding, fallback := err.(*RawBlockFallbackError)
+	if !wr.opts.rawBlockFallback || !fallback {
+		return validation, err
+	}
+	stored, ok := reader.(diskbuffer.Buffer)
+	if !ok {
+		return validation, err
+	}
+	if err := wr.useRawBlock(stored); err != nil {
+		return validation, err
+	}
+	wr.rawFallback = true
+	return append(validation, finding), nil
+}
+
+func (wr *warcRecord) parseContent(reader io.Reader) (validation []error, err error) {
 	blockDigest, err := newDigestFromField(wr, WarcBlockDigest)
 	if err != nil {
 		return nil, err
@@ -526,6 +559,9 @@ func (wr *warcRecord) parseBlock(reader io.Reader) (validation []error, err erro
 //	[ErrWarn]: non-fatal findings are collected in validation; err is nil.
 //	[ErrFail]: the first validation failure is returned via err.
 func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
 	if wr.block == nil {
 		return nil, ErrBlockUnavailable
 	}
@@ -556,7 +592,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 	switch v := wr.Block().(type) {
 	case *genericBlock:
 		blockDigest = v.blockDigest
-		if wr.recordType == Resource {
+		if wr.recordType == Resource && !wr.rawFallback {
 			payloadDigest = blockDigest
 		}
 	case *httpRequestBlock:

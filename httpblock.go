@@ -27,7 +27,7 @@ import (
 	"net/http/httputil"
 	"sync"
 
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -292,6 +292,9 @@ func headerBytes(r buffer) ([]byte, error) {
 		line, err := r.ReadBytes('\n')
 		result.Write(line)
 		if err != nil {
+			if err != io.EOF {
+				return nil, err
+			}
 			break
 		}
 		if len(line) < 3 {
@@ -322,11 +325,20 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 
 	_, err = rb.Peek(4)
 	if err != nil {
+		if opts.rawBlockFallback && err == io.EOF {
+			return nil, nil, &RawBlockFallbackError{Err: fmt.Errorf("short HTTP header: %w", io.ErrUnexpectedEOF)}
+		}
 		return nil, nil, fmt.Errorf("not a http block: %w", err)
 	}
 
 	hb, herr := headerBytes(rb)
 	if herr != nil {
+		if herr != errMissingEndOfHeaders {
+			return nil, nil, herr
+		}
+		if opts.rawBlockFallback {
+			return nil, nil, &RawBlockFallbackError{Err: herr}
+		}
 		switch opts.errSyntax {
 		case ErrWarn:
 			validation = append(validation, herr)
@@ -374,8 +386,11 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 		block, kind = req, "request"
 		err = req.parseHeaders(hb)
 	}
-	if err != nil && opts.errBlock > ErrIgnore {
+	if err != nil && (opts.rawBlockFallback || opts.errBlock > ErrIgnore) {
 		err = fmt.Errorf("error in http %s block: %w", kind, err)
+		if opts.rawBlockFallback {
+			return nil, nil, &RawBlockFallbackError{Err: err}
+		}
 		if opts.errBlock == ErrFail {
 			return block, validation, err
 		}
@@ -384,6 +399,9 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 	if base.chunked {
 		if err := base.digestChunkedBody(wf); err != nil {
 			return block, validation, err
+		}
+		if opts.rawBlockFallback && base.payloadDigestErr != nil {
+			return nil, nil, &RawBlockFallbackError{Err: base.payloadDigestErr}
 		}
 	}
 	return block, validation, nil

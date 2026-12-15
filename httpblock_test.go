@@ -14,7 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
 )
 
 func TestHTTPTransferFramingDigests(t *testing.T) {
@@ -1200,7 +1200,7 @@ func Test_httpRequestBlock_Write_RawBytesError(t *testing.T) {
 		"WARC-Date: 2016-09-19T18:03:53Z\r\n" +
 		"WARC-Record-ID: <urn:uuid:fff0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
 		"Content-Type: application/http;msgtype=request\r\n" +
-		"Content-Length: 38\r\n" +
+		"Content-Length: 37\r\n" +
 		"\r\n" +
 		"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n" +
 		"\r\n\r\n"

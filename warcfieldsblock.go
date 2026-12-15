@@ -86,6 +86,20 @@ func newWarcFieldsBlock(options *warcRecordOptions, _ *WarcFields, rb io.Reader,
 	wfb := &warcFieldsBlock{blockDigest: d}
 	var err error
 	wfb.content, err = io.ReadAll(rb)
+	if options.rawBlockFallback {
+		if err != nil {
+			return nil, nil, err
+		}
+		// Detect malformed embedded fields before any repair changes the bytes.
+		probe := *options
+		probe.errSyntax = ErrFail
+		p := &warcfieldsParser{Options: &probe}
+		wfb.warcFields, _, err = p.Parse(bufio.NewReader(bytes.NewReader(wfb.content)))
+		if err != nil {
+			return nil, nil, &RawBlockFallbackError{Err: err}
+		}
+		return wfb, nil, nil
+	}
 	if err != nil && options.errSyntax > ErrIgnore {
 		switch options.errSyntax {
 		case ErrWarn:

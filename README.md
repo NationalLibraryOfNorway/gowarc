@@ -1,11 +1,65 @@
 [![Tests](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml/badge.svg?event=push)](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v4.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v4)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v5.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5)
 
 [Releases](https://github.com/nationallibraryofnorway/gowarc/releases) · [Apache-2.0 license](LICENSE)
 
 # gowarc
 
 A library for creating, parsing and evaluating WARC-files, written in go.
+
+## Migrating to v5
+
+Change imports to `github.com/nationallibraryofnorway/gowarc/v5`.
+
+### Record framing and recovery
+
+Readers check record boundaries even with `WithNoValidation()`. CR and LF
+padding is allowed before, between and after records. Check the error from
+every read and exhaust `Records()` to check the entire archive. Use
+`errors.Is` to match `gowarc.ErrNoRecord` for unexpected bytes and
+`io.ErrUnexpectedEOF` for truncation. Use `errors.As` to inspect
+`*gowarc.RecordFramingError` and its `Stage`. A short block also exposes
+`*gowarc.ContentLengthError` with the declared and actual byte counts.
+
+Choose recovery options independently. The same options apply to
+`Unmarshal`, `Next` and `Records`.
+
+| Situation | Reader option | Result |
+| --- | --- | --- |
+| Unexpected bytes between records | `WithRecordRecovery()` | Scan for the next WARC or gzip signature. A `SkippedBytesError` reports the gap ending at the next record's offset. A failed scan returns `ErrNoRecord`. |
+| Incomplete record | Default | Return an `IncompleteRecordError` and no record. |
+| Inspect surviving block bytes | `WithPartialRecords()` | Return the same error and, when a usable header and length are available, a record containing the original parsed header and a raw block. |
+| Complete block with malformed embedded content | `WithRawBlockFallback()` | Keep the original block bytes in a generic block with a `RawBlockFallbackError` finding. Healthy HTTP blocks retain their specialized types. |
+
+Inspect `Record.Validation` for recovery findings even when validation is
+disabled. The direct unmarshaler returns the same findings in its validation
+slice. A malformed HTTP chunk inside a complete WARC can have its own EOF
+error. Check the typed finding before deciding how to handle the record.
+
+Use `errors.As` to inspect `*gowarc.IncompleteRecordError` with or without
+`WithPartialRecords()`. Its `Stage` identifies where reading stopped.
+`Expected` and `Actual` count uncompressed block bytes. Both are -1 if the
+header is incomplete. A missing terminator can leave both counts equal.
+`Final` is true only when the reader confirmed physical EOF. A complete
+gzip member containing a short WARC can have another member after it.
+
+**Close every returned record, even on error.** With `WithPartialRecords()`,
+`Records()` yields a partial record and its error together, then stops.
+The available block can be read through `Block().RawBytes()`. The declared
+`Content-Length`, digest labels and truncation metadata still describe the
+input. Digest validation and revisit creation return the incomplete-record
+error. Applications decide whether to reject, discard or rebuild the record.
+Build a corrected record before writing shortened content to a new archive.
+
+Raw fallback preserves the stored block, including malformed HTTP framing.
+The WARC header and record separator are serialized normally. A retained
+payload digest label is unverified. Identical-payload revisit creation is
+disabled for fallback records. Explicit `WithSkipParseBlock()` bypasses
+content parsing entirely.
+
+Partial-record access and raw fallback buffer blocks using
+`WithBufferMaxMemBytes` and `WithBufferTmpDir`. Both require full reads.
+Header-only reads still report incomplete records without retaining bytes.
 
 ## Migrating to v4.0.0
 
@@ -82,7 +136,7 @@ original value, including when a warning is returned.
 ### Installation
 
 ```
-$ go get github.com/nationallibraryofnorway/gowarc/v4
+$ go get github.com/nationallibraryofnorway/gowarc/v5
 ```
 
 ### Create a new WARC record
@@ -94,7 +148,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/nationallibraryofnorway/gowarc/v4"
+	"github.com/nationallibraryofnorway/gowarc/v5"
 )
 
 func main() {
@@ -119,7 +173,7 @@ func main() {
 
 ### godoc
 
-For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v4
+For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5
 
 
 ## Command line tools

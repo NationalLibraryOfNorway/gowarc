@@ -1020,11 +1020,8 @@ func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrFail(t *testing.T) {
 	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(strings.NewReader(input))
 	_, _, _, err := u.Unmarshal(data)
-	if err == nil {
-		t.Fatalf("err: expected an error")
-	}
-	if got, want := err.Error(), "expected start of record"; !strings.Contains(got, want) {
-		t.Errorf("err.Error() = %v, want to contain %v", got, want)
+	if !errors.Is(err, ErrNoRecord) {
+		t.Errorf("got %v, want ErrNoRecord", err)
 	}
 }
 
@@ -1039,7 +1036,7 @@ func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrWarn(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
+	u := NewUnmarshaler(WithRecordRecovery(), WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
 	data := bufio.NewReader(strings.NewReader(input))
 	rec, offset, validation, err := u.Unmarshal(data)
 	if err != nil {
@@ -1056,7 +1053,7 @@ func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrWarn(t *testing.T) {
 	if got := len(validation) == 0; got {
 		t.Errorf("len(validation) == 0 = %v, want false", got)
 	}
-	if got, want := fmt.Sprint(validation), "bytes after expected offset"; !strings.Contains(got, want) {
+	if got, want := fmt.Sprint(validation), "skipped 2 bytes"; !strings.Contains(got, want) {
 		t.Errorf("fmt.Sprint(validation) = %v, want to contain %v", got, want)
 	}
 }
@@ -1284,90 +1281,16 @@ func Test_unmarshaler_Unmarshal_EndOfRecordMarker_Missing(t *testing.T) {
 	}
 }
 
-func Test_unmarshaler_Unmarshal_EndOfRecordMarker_LFOnly(t *testing.T) {
-	input := "WARC/1.0\r\n" +
-		"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn))
-	data := bufio.NewReader(strings.NewReader(input))
-	rec, _, validation, err := u.Unmarshal(data)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
+func TestUnmarshalTruncatedEndMarker(t *testing.T) {
+	record := strings.TrimSuffix(minimalRecord("warcinfo", "0001"), "\r\n\r\n")
+	for _, marker := range []string{"", "\n", "\n\n", "\r\n", "\r\n\r"} {
+		for _, policy := range []ErrorPolicy{ErrIgnore, ErrWarn, ErrFail} {
+			u := NewUnmarshaler(WithSpecViolationPolicy(policy))
+			rec, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record + marker)))
+			if rec != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("marker %q, policy %v: got %v, %v, want nil, unexpected EOF", marker, policy, rec, err)
+			}
 		}
-	}()
-	if got := len(validation) == 0; got {
-		t.Errorf("len(validation) == 0 = %v, want false", got)
-	}
-	if got, want := fmt.Sprint(validation), "missing carriage return in end of record marker"; !strings.Contains(got, want) {
-		t.Errorf("fmt.Sprint(validation) = %v, want to contain %v", got, want)
-	}
-}
-
-func Test_unmarshaler_Unmarshal_EndOfRecordMarker_LFLFOnly(t *testing.T) {
-	input := "WARC/1.0\r\n" +
-		"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\n\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn))
-	data := bufio.NewReader(strings.NewReader(input))
-	rec, _, validation, err := u.Unmarshal(data)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-	if got := len(validation) == 0; got {
-		t.Errorf("len(validation) == 0 = %v, want false", got)
-	}
-	if got, want := fmt.Sprint(validation), "missing carriage return in end of record marker"; !strings.Contains(got, want) {
-		t.Errorf("fmt.Sprint(validation) = %v, want to contain %v", got, want)
-	}
-}
-
-func Test_unmarshaler_Unmarshal_EndOfRecordMarker_TooFewBytes(t *testing.T) {
-	input := "WARC/1.0\r\n" +
-		"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\r\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn))
-	data := bufio.NewReader(strings.NewReader(input))
-	rec, _, validation, err := u.Unmarshal(data)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-	if got := len(validation) == 0; got {
-		t.Errorf("len(validation) == 0 = %v, want false", got)
-	}
-	if got, want := fmt.Sprint(validation), "too few bytes in end of record marker"; !strings.Contains(got, want) {
-		t.Errorf("fmt.Sprint(validation) = %v, want to contain %v", got, want)
 	}
 }
 
@@ -1474,102 +1397,6 @@ func Test_Unmarshal_MissingCR_ErrWarn(t *testing.T) {
 	if got := v; len(got) == 0 {
 		t.Errorf("v = %v, want nonempty", got)
 	} // Should have a validation warning about missing CR
-}
-
-func Test_Unmarshal_EndOfRecordMarker_SingleLF(t *testing.T) {
-	// End-of-record marker is a single LF instead of CRLFCRLF
-	record := "WARC/1.1\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"WARC-Date: 2006-09-19T17:29:44Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:d7ae5c10-e6b3-4d27-967d-34780c58ba39>\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, v, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-	if got := v; len(got) == 0 {
-		t.Errorf("v = %v, want nonempty", got)
-	} // validation should flag the bad marker
-}
-
-func Test_Unmarshal_EndOfRecordMarker_DoubleLF(t *testing.T) {
-	// End-of-record marker is \n\n instead of \r\n\r\n
-	record := "WARC/1.1\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"WARC-Date: 2006-09-19T17:29:44Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:d7ae5c10-e6b3-4d27-967d-34780c58ba39>\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\n\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, v, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-	if got := v; len(got) == 0 {
-		t.Errorf("v = %v, want nonempty", got)
-	}
-}
-
-func Test_Unmarshal_EndOfRecordMarker_TooFew(t *testing.T) {
-	// End-of-record has fewer than 4 bytes but more than 2 (e.g., 3 bytes like \r\n\r)
-	record := "WARC/1.1\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"WARC-Date: 2006-09-19T17:29:44Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:d7ae5c10-e6b3-4d27-967d-34780c58ba39>\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\r\n\r" // only 3 bytes
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, v, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-	if got := v; len(got) == 0 {
-		t.Errorf("v = %v, want nonempty", got)
-	}
-}
-
-func Test_Unmarshal_EndOfRecordMarker_ErrFail(t *testing.T) {
-	// Bad end-of-record marker with ErrFail should return error
-	record := "WARC/1.1\r\n" +
-		"WARC-Type: warcinfo\r\n" +
-		"WARC-Date: 2006-09-19T17:29:44Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:d7ae5c10-e6b3-4d27-967d-34780c58ba39>\r\n" +
-		"Content-Type: application/warc-fields\r\n" +
-		"Content-Length: 0\r\n" +
-		"\r\n" +
-		"\n\n"
-
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrIgnore))
-	_, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
-	if err == nil {
-		t.Errorf("err: expected an error")
-	}
 }
 
 func Test_Unmarshal_GzipReuseReset(t *testing.T) {

@@ -32,9 +32,9 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzip"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/countingreader"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/timestamp"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/timestamp"
 )
 
 // WarcFileNameGenerator is the interface that wraps the NewWarcfileName function.
@@ -636,8 +636,9 @@ type Record struct {
 	// Size is the number of bytes consumed by the record in the file,
 	// including headers, payload, and framing (e.g. gzip envelope).
 	Size int64
-	// Validation contains non-fatal validation findings (populated when
-	// an [ErrorPolicy] is set to [ErrWarn]). It is nil when clean.
+	// Validation includes [ErrWarn] findings and any [SkippedBytesError]
+	// or [RawBlockFallbackError] from recovery.
+	// Recovery findings are reported even with [WithNoValidation].
 	Validation []error
 }
 
@@ -668,6 +669,7 @@ var inputBufPool = sync.Pool{
 // NewWarcFileReader creates a new [WarcFileReader] from the supplied filename.
 // If offset is > 0, the reader will start reading from that offset.
 // The WarcFileReader can be configured with options. See [WarcRecordOption].
+// On success, the caller must call [WarcFileReader.Close] to close the file.
 func NewWarcFileReader(filename string, offset int64, opts ...WarcRecordOption) (*WarcFileReader, error) {
 	info, err := os.Stat(filename)
 	if err != nil {
@@ -682,14 +684,24 @@ func NewWarcFileReader(filename string, offset int64, opts ...WarcRecordOption) 
 		return nil, err
 	}
 
-	return NewWarcFileReaderFromStream(file, offset, opts...)
+	reader, err := NewWarcFileReaderFromStream(file, offset, opts...)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return reader, nil
 }
 
 // NewWarcFileReaderFromStream creates a new [WarcFileReader] from the supplied io.Reader.
 // The WarcFileReader can be configured with options. See [WarcRecordOption].
 //
-// It is the responsibility of the caller to close the io.Reader.
+// On success, the caller must call [WarcFileReader.Close], which also closes
+// r if it implements [io.Closer]. If construction fails, r remains open and
+// the caller is responsible for closing it.
 func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOption) (*WarcFileReader, error) {
+	o := newOptions(opts...)
+	if err := o.readerError(); err != nil {
+		return nil, err
+	}
 	if s, ok := r.(io.Seeker); ok {
 		_, err := s.Seek(offset, 0)
 		if err != nil {
@@ -700,7 +712,7 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 	wf := &WarcFileReader{
 		file:           r,
 		initialOffset:  offset,
-		warcReader:     NewUnmarshaler(opts...),
+		warcReader:     newUnmarshaler(o),
 		countingReader: countingreader.New(r),
 	}
 
@@ -717,9 +729,7 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 //
 // The returned values depend on the [ErrorPolicy] options set on the WarcFileReader:
 //
-//   - [ErrIgnore]: errors are suppressed. A [Record] is returned without
-//     any validation. An error is only returned if the file is so badly formatted that nothing
-//     meaningful can be parsed.
+//   - [ErrIgnore]: validation findings for this category are suppressed.
 //
 //   - [ErrWarn]: a [Record] is returned. Non-fatal validation findings
 //     are collected in the [Record.Validation] slice, which should be inspected by the caller.
@@ -730,7 +740,12 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 //     [WithSyntaxErrorPolicy], [WithSpecViolationPolicy] and [WithUnknownRecordTypePolicy].
 //     The return values of Next are a mix of the above based on the configured policies.
 //
-// When at end of file, [Record.WarcRecord] is nil and err is [io.EOF].
+// Boundary checks are independent of validation. After optional CR/LF padding,
+// unexpected bytes cause [ErrNoRecord] unless [WithRecordRecovery] is enabled.
+// Truncation returns an [IncompleteRecordError] wrapping [io.ErrUnexpectedEOF].
+// With [WithPartialRecords], the returned record may contain a raw block even
+// on error. The caller must close it.
+// At a clean end of file, [Record.WarcRecord] is nil and err is [io.EOF].
 func (wf *WarcFileReader) Next() (Record, error) {
 	positionBefore := wf.initialOffset + wf.countingReader.N() - int64(wf.bufferedReader.Buffered())
 
@@ -751,13 +766,17 @@ func (wf *WarcFileReader) Next() (Record, error) {
 // Records returns an iterator over all records in the WARC file.
 //
 // Each iteration yields a [Record] and an error. The iterator stops
-// automatically at EOF. Fatal errors are yielded and the iterator stops.
+// automatically at EOF. Errors are yielded once and stop iteration.
+// Close each record, including any returned alongside an error when using
+// [WithPartialRecords].
+// Exhaust the iterator to check trailing bytes. See [WithRecordRecovery] for
+// how to scan past unexpected bytes at record boundaries.
 //
 // Usage:
 //
 //	for rec, err := range reader.Records() {
 //	    if err != nil {
-//	        log.Fatal(err)
+//	        log.Fatal(errors.Join(err, rec.Close()))
 //	    }
 //	    fmt.Println(rec.WarcRecord.Type())
 //	    rec.Close()
@@ -779,7 +798,8 @@ func (wf *WarcFileReader) Records() iter.Seq2[Record, error] {
 	}
 }
 
-// Close closes the WarcFileReader.
+// Close releases the reader's buffer and closes the underlying stream if it
+// implements [io.Closer].
 func (wf *WarcFileReader) Close() error {
 	inputBufPool.Put(wf.bufferedReader)
 	if wf.file != nil {
