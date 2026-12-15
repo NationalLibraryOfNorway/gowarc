@@ -234,6 +234,7 @@ type warcRecord struct {
 	recordType RecordType
 	block      Block
 	closer     func() error
+	incomplete *IncompleteRecordError
 }
 
 func (wr *warcRecord) Version() *WarcVersion { return wr.version }
@@ -272,6 +273,9 @@ func (wr *warcRecord) Close() error {
 }
 
 func (wr *warcRecord) ToRevisitRecord(ref *RevisitRef) (WarcRecord, error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
 	if wr.block == nil {
 		return nil, ErrBlockUnavailable
 	}
@@ -339,6 +343,9 @@ func (wr *warcRecord) RevisitRef() (*RevisitRef, error) {
 }
 
 func (wr *warcRecord) CreateRevisitRef(profile string) (*RevisitRef, error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
 	if wr.recordType == Revisit {
 		return nil, ErrIsRevisitRecord
 	}
@@ -526,6 +533,9 @@ func (wr *warcRecord) parseBlock(reader io.Reader) (validation []error, err erro
 //	[ErrWarn]: non-fatal findings are collected in validation; err is nil.
 //	[ErrFail]: the first validation failure is returned via err.
 func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
+	if wr.incomplete != nil {
+		return nil, wr.incomplete
+	}
 	if wr.block == nil {
 		return nil, ErrBlockUnavailable
 	}

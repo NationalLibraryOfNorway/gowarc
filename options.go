@@ -32,6 +32,7 @@ type warcRecordOptions struct {
 	skipParseBlock           bool
 	headerOnly               bool
 	recordRecovery           bool
+	partialRecords           bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
 	addMissingContentLength  bool
@@ -94,6 +95,7 @@ func newOptions(opts ...WarcRecordOption) *warcRecordOptions {
 	for _, opt := range opts {
 		opt.apply(&o)
 	}
+
 	if !o.digestEncodingSet {
 		o.defaultDigestEncoding = recommendedEncoding(o.defaultDigestAlgorithm)
 	}
@@ -276,6 +278,16 @@ func WithSkipParseBlock() WarcRecordOption {
 	}
 }
 
+// WithPartialRecords retains the available bytes of an incomplete record
+// when its header and declared block length are usable. Readers return the
+// record alongside an [IncompleteRecordError]. Close the record even on error.
+// The parsed header is preserved. The block provides raw bytes only, without
+// content parsing, digest validation or repair. Complete records are parsed
+// normally. This uses the configured block buffer and requires full reads.
+func WithPartialRecords() WarcRecordOption {
+	return func(o *warcRecordOptions) { o.partialRecords = true }
+}
+
 // WithRecordRecovery scans past unexpected bytes at a record boundary to
 // find the next WARC or gzip signature. A [SkippedBytesError] is reported in
 // [Record.Validation] or the validation returned by [Unmarshaler.Unmarshal],
@@ -292,8 +304,9 @@ func WithRecordRecovery() WarcRecordOption {
 // WithHeaderOnly makes readers parse WARC headers and discard the content block.
 // It applies to [NewUnmarshaler], [NewWarcFileReader], and [NewWarcFileReaderFromStream].
 //
-// Header and record delimiter validation follow the configured policies. An
-// unusable Content-Length or a short block is a fatal error under any policy.
+// An unusable Content-Length or a short block is fatal.
+// [WithPartialRecords] requires
+// access to the content block and are incompatible with header-only reads.
 // Gzip members are decompressed and their trailers are verified.
 //
 // The returned record's [WarcRecord.Block] is nil. Block parsing, caching,

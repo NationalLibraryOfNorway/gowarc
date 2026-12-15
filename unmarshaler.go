@@ -35,16 +35,16 @@ import (
 // Unmarshal parses the WARC record from the given reader and returns:
 //   - record: the parsed [WarcRecord]. May be nil if a fatal error occurred.
 //   - offset: the number of bytes that were discarded before the start of the record was found.
-//   - validation: warnings from [ErrWarn] policies and any [SkippedBytesError]
-//     from [WithRecordRecovery].
+//   - validation: warnings from [ErrWarn] policies and any [SkippedBytesError] from recovery.
 //   - err: a fatal error, if any. A nil err does not imply the record is fully valid;
 //     check the validation slice for warnings.
 //
 // If the reader contains multiple records, Unmarshal parses the first record and returns.
 // At a clean end of stream, Unmarshal returns [io.EOF]. CR and LF padding
 // is allowed. Other bytes between records cause [ErrNoRecord] unless
-// [WithRecordRecovery] is enabled. EOF in a signature or record causes
-// [io.ErrUnexpectedEOF], regardless of the validation policy.
+// [WithRecordRecovery] is enabled. Truncation returns [IncompleteRecordError].
+// With [WithPartialRecords], a record may accompany that error. The caller
+// must close every non-nil record.
 type Unmarshaler interface {
 	Unmarshal(b *bufio.Reader) (record WarcRecord, offset int64, validation []error, err error)
 }
@@ -57,9 +57,13 @@ type unmarshaler struct {
 	gzBuf            *bufio.Reader
 }
 
+// NewUnmarshaler constructs a reusable reader. Unmarshal reports incompatible
+// options before consuming input. Close each returned record after use.
 func NewUnmarshaler(opts ...WarcRecordOption) Unmarshaler {
-	o := newOptions(opts...)
+	return newUnmarshaler(newOptions(opts...))
+}
 
+func newUnmarshaler(o *warcRecordOptions) *unmarshaler {
 	u := &unmarshaler{
 		opts:             o,
 		warcFieldsParser: &warcfieldsParser{Options: o, recordHeader: true},
@@ -136,25 +140,52 @@ func (u *unmarshaler) recordStart(b *bufio.Reader) (offset int64, compressed boo
 
 // Unmarshal implements the Unmarshal method in the Unmarshaler interface.
 func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, validation []error, err error) {
-	offset, isGzip, validation, err := u.recordStart(b)
-	if err != nil {
+	if err = u.opts.readerError(); err != nil {
 		return
 	}
-	// Once the signature is present, EOF cannot mean a clean boundary.
-	defer func() {
+	var frame recordFrame
+	offset, compressed, validation, err := u.recordStart(b)
+	if err == nil {
+		var findings []error
+		findings, err = u.readFrame(b, compressed, &frame)
+		// Only recordStart may signal clean exhaustion to Records.
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
-	}()
+		validation = append(validation, findings...)
+	}
+	if err != nil {
+		err = frame.classifyIncomplete(b, err)
+		if incomplete, ok := err.(*IncompleteRecordError); ok && u.opts.partialRecords && frame.raw != nil {
+			rec, err = frame.partialRecord(incomplete)
+			return
+		}
+	} else if frame.raw != nil {
+		var findings []error
+		findings, err = frame.parseStoredBlock()
+		validation = append(validation, findings...)
+	}
+	if err != nil {
+		if frame.record != nil {
+			if cerr := frame.record.Close(); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
+		}
+		return
+	}
+	return frame.record, offset, validation, nil
+}
 
+func (u *unmarshaler) readFrame(b *bufio.Reader, isGzip bool, frame *recordFrame) (validation []error, err error) {
 	var r *bufio.Reader
 	var vErr error
 	var buf []byte
 	if isGzip {
+		frame.gzip = &gzipSource{r: b}
 		if u.gz == nil {
-			u.gz, err = gzip.NewReader(b)
+			u.gz, err = gzip.NewReader(frame.gzip)
 		} else {
-			err = u.gz.Reset(b)
+			err = u.gz.Reset(frame.gzip)
 		}
 		if err != nil {
 			err = framingError(GzipHeader, "", err)
@@ -163,8 +194,8 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 		u.gz.Multistream(false)
 
 		defer func() {
-			if err != nil {
-				_ = u.gz.Close()
+			if cerr := u.gz.Close(); cerr != nil && !errors.Is(err, cerr) {
+				err = errors.Join(err, cerr)
 			}
 		}()
 		if u.gzBuf == nil {
@@ -235,6 +266,9 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	}
 	var rt RecordType
 	var headerValidation []error
+	if u.opts.partialRecords {
+		frame.originalHeader = wf.clone()
+	}
 	rt, headerValidation, err = validateHeader(wf, version, u.opts)
 	validation = append(validation, headerValidation...)
 	if err != nil {
@@ -248,15 +282,10 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 		recordType: rt,
 	}
 
-	defer func() {
-		if err != nil {
-			if cerr := record.Close(); cerr != nil {
-				err = errors.Join(err, cerr)
-			}
-		}
-	}()
-
-	if u.opts.headerOnly {
+	frame.record = record
+	if u.opts.partialRecords {
+		err = frame.storeBlock(r)
+	} else if u.opts.headerOnly {
 		err = drainBlock(r, wf)
 	} else {
 		var blockValidation []error
@@ -270,6 +299,7 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	// Validate end of record marker
 	buf, vErr = r.Peek(4)
 	if vErr != nil {
+		frame.marker = buf
 		err = markerError(buf, vErr)
 		return
 	}
@@ -289,17 +319,10 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	}
 	if isGzip {
 		// Drain gzip reader to ensure gzip checksum is validated
-		_, err = io.Copy(io.Discard, u.gz)
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
-		if cerr := u.gz.Close(); err != nil || cerr != nil {
-			err = framingError(GzipTrailer, "", errors.Join(err, cerr))
-			return
+		if _, err = io.Copy(io.Discard, u.gz); err != nil {
+			err = framingError(GzipTrailer, "", err)
 		}
 	}
-
-	rec = record
 	return
 }
 

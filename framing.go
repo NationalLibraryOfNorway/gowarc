@@ -30,6 +30,7 @@ type RecordFramingError struct {
 	Stage  FramingStage
 	Detail string
 	Err    error
+	ended  bool // Observed EOF, as distinct from an underlying read failure.
 }
 
 func (e *RecordFramingError) Error() string {
@@ -42,10 +43,11 @@ func (e *RecordFramingError) Error() string {
 func (e *RecordFramingError) Unwrap() error { return e.Err }
 
 func framingError(stage FramingStage, detail string, err error) *RecordFramingError {
-	if err == io.EOF {
+	ended := err == io.EOF
+	if ended {
 		err = io.ErrUnexpectedEOF
 	}
-	return &RecordFramingError{Stage: stage, Detail: detail, Err: err}
+	return &RecordFramingError{Stage: stage, Detail: detail, Err: err, ended: ended}
 }
 
 func markerError(buf []byte, err error) error {
@@ -65,7 +67,9 @@ func markerError(buf []byte, err error) error {
 func blockReadError(length, n int64, err error) error {
 	if n < length && (err == nil || err == io.EOF || err == io.ErrUnexpectedEOF) {
 		mismatch := &ContentLengthError{Expected: length, Actual: n}
-		return framingError(RecordBlock, "", fmt.Errorf("%w: %w", mismatch, io.ErrUnexpectedEOF))
+		failure := framingError(RecordBlock, "", fmt.Errorf("%w: %w", mismatch, io.ErrUnexpectedEOF))
+		failure.ended = err == nil || err == io.EOF
+		return failure
 	}
 	if err != nil {
 		return framingError(RecordBlock, "", err)

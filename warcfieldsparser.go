@@ -127,7 +127,9 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 		case line[0] == sp || line[0] == ht:
 			msg = "unexpected end of header continuation"
 		}
-		return nil, 0, framingError(RecordHeader, "", newWrappedSyntaxErrorAtLine(msg, p.lineNumber, io.ErrUnexpectedEOF))
+		failure := framingError(RecordHeader, "", err)
+		failure.Err = newWrappedSyntaxErrorAtLine(msg, p.lineNumber, failure.Err)
+		return nil, 0, failure
 	}
 
 	// If underlying read had a fatal error, propagate it (but keep partial line trimmed).
@@ -154,6 +156,12 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 		}
 	}
 	line = bytes.Trim(line, sphtcrlf)
+
+	// A blank record-header line ends the fields. Leave any error on the
+	// following byte to the block or terminator reader.
+	if p.recordHeader && len(line) == 0 {
+		return line, 0, err
+	}
 
 	// Peek next byte safely
 	n, e := r.Peek(1)
