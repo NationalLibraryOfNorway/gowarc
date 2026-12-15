@@ -19,6 +19,7 @@ package gowarc_test
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 
@@ -169,4 +170,68 @@ func ExampleHttpBlock() {
 	// Output:
 	// hello sha1:VL2MMHO4YXUKFWV63YHTWSBM3GXKSQ2N
 	// 5 true
+}
+
+func ExampleWithPartialRecords() {
+	const wire = "WARC/1.1\r\nWARC-Type: resource\r\n" +
+		"WARC-Record-ID: <urn:example:tail>\r\n" +
+		"WARC-Date: 2026-01-01T00:00:00Z\r\n" +
+		"WARC-Target-URI: https://example.org/\r\n" +
+		"Content-Type: text/plain\r\nContent-Length: 8\r\n\r\nhello"
+	u := gowarc.NewUnmarshaler(gowarc.WithPartialRecords())
+	rec, _, _, err := u.Unmarshal(bufio.NewReader(bytes.NewBufferString(wire)))
+	if rec != nil {
+		defer func() {
+			if err := rec.Close(); err != nil {
+				panic(err)
+			}
+		}()
+	}
+	var incomplete *gowarc.IncompleteRecordError
+	if errors.As(err, &incomplete) && incomplete.Final && rec != nil {
+		raw, readErr := rec.Block().RawBytes()
+		if readErr != nil {
+			panic(readErr)
+		}
+		data, readErr := io.ReadAll(raw)
+		if readErr != nil {
+			panic(readErr)
+		}
+		fmt.Printf("Found %d of %d bytes: %q\n", incomplete.Actual, incomplete.Expected, data)
+	} else if err != nil {
+		panic(err)
+	}
+	// Output: Found 5 of 8 bytes: "hello"
+}
+
+func ExampleWithRawBlockFallback() {
+	const wire = "WARC/1.1\r\nWARC-Type: response\r\n" +
+		"WARC-Record-ID: <urn:example:response>\r\n" +
+		"WARC-Date: 2026-01-01T00:00:00Z\r\n" +
+		"WARC-Target-URI: https://example.org/\r\n" +
+		"Content-Type: application/http;msgtype=response\r\n" +
+		"Content-Length: 3\r\n\r\nbad\r\n\r\n"
+	u := gowarc.NewUnmarshaler(gowarc.WithRawBlockFallback())
+	rec, _, findings, err := u.Unmarshal(bufio.NewReader(bytes.NewBufferString(wire)))
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		if err := rec.Close(); err != nil {
+			panic(err)
+		}
+	}()
+	var fallback *gowarc.RawBlockFallbackError
+	if errors.As(errors.Join(findings...), &fallback) {
+		raw, err := rec.Block().RawBytes()
+		if err != nil {
+			panic(err)
+		}
+		data, err := io.ReadAll(raw)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("Retained %q\n", data)
+	}
+	// Output: Retained "bad"
 }

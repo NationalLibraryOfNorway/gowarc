@@ -669,6 +669,7 @@ var inputBufPool = sync.Pool{
 // NewWarcFileReader creates a new [WarcFileReader] from the supplied filename.
 // If offset is > 0, the reader will start reading from that offset.
 // The WarcFileReader can be configured with options. See [WarcRecordOption].
+// On success, the caller must call [WarcFileReader.Close] to close the file.
 func NewWarcFileReader(filename string, offset int64, opts ...WarcRecordOption) (*WarcFileReader, error) {
 	info, err := os.Stat(filename)
 	if err != nil {
@@ -693,7 +694,9 @@ func NewWarcFileReader(filename string, offset int64, opts ...WarcRecordOption) 
 // NewWarcFileReaderFromStream creates a new [WarcFileReader] from the supplied io.Reader.
 // The WarcFileReader can be configured with options. See [WarcRecordOption].
 //
-// It is the responsibility of the caller to close the io.Reader.
+// On success, the caller must call [WarcFileReader.Close], which also closes
+// r if it implements [io.Closer]. If construction fails, r remains open and
+// the caller is responsible for closing it.
 func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOption) (*WarcFileReader, error) {
 	o := newOptions(opts...)
 	if err := o.readerError(); err != nil {
@@ -795,7 +798,8 @@ func (wf *WarcFileReader) Records() iter.Seq2[Record, error] {
 	}
 }
 
-// Close closes the WarcFileReader.
+// Close releases the reader's buffer and closes the underlying stream if it
+// implements [io.Closer].
 func (wf *WarcFileReader) Close() error {
 	inputBufPool.Put(wf.bufferedReader)
 	if wf.file != nil {
