@@ -32,9 +32,9 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzip"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/countingreader"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/timestamp"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/timestamp"
 )
 
 // WarcFileNameGenerator is the interface that wraps the NewWarcfileName function.
@@ -636,8 +636,8 @@ type Record struct {
 	// Size is the number of bytes consumed by the record in the file,
 	// including headers, payload, and framing (e.g. gzip envelope).
 	Size int64
-	// Validation contains non-fatal validation findings (populated when
-	// an [ErrorPolicy] is set to [ErrWarn]). It is nil when clean.
+	// Validation contains warnings from [ErrWarn] policies and any
+	// [SkippedBytesError] from [WithRecordRecovery]. It is nil when clean.
 	Validation []error
 }
 
@@ -717,9 +717,7 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 //
 // The returned values depend on the [ErrorPolicy] options set on the WarcFileReader:
 //
-//   - [ErrIgnore]: errors are suppressed. A [Record] is returned without
-//     any validation. An error is only returned if the file is so badly formatted that nothing
-//     meaningful can be parsed.
+//   - [ErrIgnore]: validation findings for this category are suppressed.
 //
 //   - [ErrWarn]: a [Record] is returned. Non-fatal validation findings
 //     are collected in the [Record.Validation] slice, which should be inspected by the caller.
@@ -730,7 +728,10 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 //     [WithSyntaxErrorPolicy], [WithSpecViolationPolicy] and [WithUnknownRecordTypePolicy].
 //     The return values of Next are a mix of the above based on the configured policies.
 //
-// When at end of file, [Record.WarcRecord] is nil and err is [io.EOF].
+// Boundary checks are independent of validation. After optional CR/LF padding,
+// unexpected bytes cause [ErrNoRecord] unless [WithRecordRecovery] is enabled.
+// A partial signature or EOF inside a record causes [io.ErrUnexpectedEOF].
+// At a clean end of file, [Record.WarcRecord] is nil and err is [io.EOF].
 func (wf *WarcFileReader) Next() (Record, error) {
 	positionBefore := wf.initialOffset + wf.countingReader.N() - int64(wf.bufferedReader.Buffered())
 
@@ -752,6 +753,8 @@ func (wf *WarcFileReader) Next() (Record, error) {
 //
 // Each iteration yields a [Record] and an error. The iterator stops
 // automatically at EOF. Fatal errors are yielded and the iterator stops.
+// Exhaust the iterator to check trailing bytes. See [WithRecordRecovery] for
+// how to scan past unexpected bytes at record boundaries.
 //
 // Usage:
 //

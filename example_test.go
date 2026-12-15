@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v4"
+	"github.com/nationallibraryofnorway/gowarc/v5"
 	"github.com/nationallibraryofnorway/whatwg-url/url"
 )
 
@@ -67,14 +67,14 @@ func ExampleUnmarshaler() {
 		"WARC-Type: warcinfo\r\n" +
 		"Content-Type: application/warc-fields\r\n" +
 		"Warc-Block-Digest: sha1:af4d582b4ffc017d07a947d841e392a821f754f3\r\n" +
-		"Content-Length: 34\r\n" +
+		"Content-Length: 30\r\n" +
 		"\r\n" +
 		"format: WARC File Format 1.1\r\n" +
 		"\r\n\r\n")
 	input := bufio.NewReader(data)
 
 	// Create a new unmarshaler
-	unmarshaler := gowarc.NewUnmarshaler(gowarc.WithSpecViolationPolicy(gowarc.ErrWarn), gowarc.WithSyntaxErrorPolicy(gowarc.ErrWarn))
+	unmarshaler := gowarc.NewUnmarshaler(gowarc.WithRecordRecovery())
 	wr, off, validation, err := unmarshaler.Unmarshal(input)
 	if err == nil {
 		fmt.Printf("Offset: %d, %s\n", off, wr)
@@ -88,9 +88,8 @@ func ExampleUnmarshaler() {
 
 	// Output: Offset: 2, WARC record: version: WARC/1.1, type: warcinfo, id: urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008
 	// Validation errors:
-	//   1: gowarc: record was found 2 bytes after expected offset
-	//   2: block: wrong digest: expected sha1:af4d582b4ffc017d07a947d841e392a821f754f3, computed: sha1:8a936f9fd60d664cf95b1ffb40f1c4093e65bb40
-	//   3: too few bytes in end of record marker. Expected "\r\n\r\n", was ""
+	//   1: gowarc: skipped 2 bytes before record
+	//   2: block: wrong digest: expected sha1:af4d582b4ffc017d07a947d841e392a821f754f3, computed: sha1:7d4d4378bce276829d44206383e0c44bd9c8decb
 }
 
 func ExampleNewWarcFileWriter() {

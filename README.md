@@ -1,11 +1,33 @@
 [![Tests](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml/badge.svg?event=push)](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v4.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v4)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v5.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5)
 
 [Releases](https://github.com/nationallibraryofnorway/gowarc/releases) · [Apache-2.0 license](LICENSE)
 
 # gowarc
 
 A library for creating, parsing and evaluating WARC-files, written in go.
+
+## Migrating to v5
+
+Change imports to `github.com/nationallibraryofnorway/gowarc/v5`.
+
+### Record framing and recovery
+
+Readers now check record boundaries even with `WithNoValidation()`.
+CR and LF padding is allowed before, between and after records. Other
+unexpected bytes cause `ErrNoRecord`. A truncated WARC or gzip signature
+or EOF inside a record causes `io.ErrUnexpectedEOF`. Check errors and
+exhaust `Records()` to verify the entire stream.
+
+For best-effort recovery within a file, pass `WithRecordRecovery()`.
+The reader scans for the next WARC or gzip signature. A recovered record's
+`Validation` includes a `*gowarc.SkippedBytesError` even when validation
+is disabled. Its `Count` gives the size of the gap ending at `Record.Offset`.
+Recovery still reports truncation, malformed records, and read errors.
+If no signature follows the gap, the reader returns `ErrNoRecord`.
+
+Applications that continue with the next file after a failure can keep
+the default reader. Enable recovery only to scan past damage within a file.
 
 ## Migrating to v4.0.0
 
@@ -82,7 +104,7 @@ original value, including when a warning is returned.
 ### Installation
 
 ```
-$ go get github.com/nationallibraryofnorway/gowarc/v4
+$ go get github.com/nationallibraryofnorway/gowarc/v5
 ```
 
 ### Create a new WARC record
@@ -94,7 +116,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/nationallibraryofnorway/gowarc/v4"
+	"github.com/nationallibraryofnorway/gowarc/v5"
 )
 
 func main() {
@@ -119,7 +141,7 @@ func main() {
 
 ### godoc
 
-For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v4
+For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5
 
 
 ## Command line tools

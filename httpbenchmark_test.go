@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
 )
 
 func BenchmarkChunkedDigest(b *testing.B) {

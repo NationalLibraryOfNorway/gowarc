@@ -33,9 +33,10 @@ var (
 )
 
 type warcfieldsParser struct {
-	Options    *warcRecordOptions
-	lineNumber int
-	decoder    mime.WordDecoder
+	Options      *warcRecordOptions
+	lineNumber   int
+	decoder      mime.WordDecoder
+	recordHeader bool // Only for record headers, never embedded WARC fields.
 }
 
 func isTrimByte(b byte) bool {
@@ -118,8 +119,19 @@ func checkFieldSyntax(name, value string, line int) error {
 func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byte, nextChar byte, err error) {
 	line, err = r.ReadBytes('\n')
 
+	if p.recordHeader && (err == io.EOF || err == io.ErrUnexpectedEOF) {
+		msg := "missing newline in WARC header"
+		switch {
+		case len(line) == 0 || !checkCRLF:
+			msg = "missing end of WARC header"
+		case line[0] == sp || line[0] == ht:
+			msg = "unexpected end of header continuation"
+		}
+		return nil, 0, framingError(RecordHeader, "", newWrappedSyntaxErrorAtLine(msg, p.lineNumber, io.ErrUnexpectedEOF))
+	}
+
 	// If underlying read had a fatal error, propagate it (but keep partial line trimmed).
-	if isFatalReadErr(err) {
+	if p.fatalLineError(err) {
 		line = bytes.Trim(line, sphtcrlf)
 		return line, 0, err
 	}
@@ -149,7 +161,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 		if errors.Is(e, io.EOF) {
 			return line, 0, err
 		}
-		if isFatalReadErr(e) {
+		if p.recordHeader || isFatalReadErr(e) {
 			return line, 0, e
 		}
 		// Non-fatal peek error: ignore it; Peek is advisory. Just no nextChar.
@@ -184,7 +196,7 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 		p.lineNumber++
 		line, nc, err := p.readLine(r, true)
 
-		if isFatalReadErr(err) {
+		if p.fatalLineError(err) {
 			return nil, validation, err
 		}
 
@@ -242,7 +254,7 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 			p.lineNumber++
 			l, nc, err = p.readLine(r, true)
 
-			if isFatalReadErr(err) {
+			if p.fatalLineError(err) {
 				return nil, validation, err
 			}
 
@@ -295,7 +307,7 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 			p.lineNumber++
 			marker, _, mErr := p.readLine(r, false)
 
-			if isFatalReadErr(mErr) {
+			if p.fatalLineError(mErr) {
 				return nil, validation, mErr
 			}
 
@@ -341,6 +353,14 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 	}
 
 	return &wf, validation, nil
+}
+
+func (p *warcfieldsParser) fatalLineError(err error) bool {
+	if p.recordHeader && err != nil {
+		_, syntax := err.(*SyntaxError)
+		return !syntax
+	}
+	return isFatalReadErr(err)
 }
 
 func isFatalReadErr(err error) bool {

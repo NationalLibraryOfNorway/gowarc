@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -49,14 +50,11 @@ func TestWarcFileReader_Records(t *testing.T) {
 		data []byte // raw stream data
 
 		wantRecords []wantRecord
-		wantErr     string // non-empty: the iterator should yield an error containing this
-		wantErrIs   error  // non-nil: the iterator error must match errors.Is
-		wantNoErr   bool   // explicitly expect NO error (distinguishes from don't-care)
+		wantErrIs   error // non-nil: the iterator error must match errors.Is
 	}{
 		{
-			name:      "empty stream yields no records",
-			data:      []byte{},
-			wantNoErr: true,
+			name: "empty stream yields no records",
+			data: []byte{},
 		},
 		{
 			name: "single record",
@@ -98,18 +96,18 @@ func TestWarcFileReader_Records(t *testing.T) {
 			},
 		},
 		{
-			name: "garbage before record with ErrWarn produces validation",
-			opts: []WarcRecordOption{WithSyntaxErrorPolicy(ErrWarn), WithSpecViolationPolicy(ErrWarn)},
+			name: "recovered garbage before record produces validation",
+			opts: []WarcRecordOption{WithRecordRecovery()},
 			data: append([]byte("XX"), []byte(rec1)...),
 			wantRecords: []wantRecord{
 				{recordType: Warcinfo, idSuffix: "0001", sizeGt0: true, hasValidation: true},
 			},
 		},
 		{
-			name:    "garbage before record with ErrFail yields error",
-			opts:    []WarcRecordOption{WithSyntaxErrorPolicy(ErrFail), WithSpecViolationPolicy(ErrFail)},
-			data:    append([]byte("GARBAGE"), []byte(rec1)...),
-			wantErr: "expected start of record",
+			name:      "garbage before record with ErrFail yields error",
+			opts:      []WarcRecordOption{WithSyntaxErrorPolicy(ErrFail), WithSpecViolationPolicy(ErrFail)},
+			data:      append([]byte("GARBAGE"), []byte(rec1)...),
+			wantErrIs: ErrNoRecord,
 		},
 		{
 			name:      "corrupt data with ErrWarn yields ErrNoRecord",
@@ -117,39 +115,27 @@ func TestWarcFileReader_Records(t *testing.T) {
 			wantErrIs: ErrNoRecord,
 		},
 		{
-			name:    "corrupt data with ErrFail yields error",
-			opts:    []WarcRecordOption{WithSyntaxErrorPolicy(ErrFail)},
-			data:    []byte("NOT A WARC RECORD AT ALL"),
-			wantErr: "expected start of record",
+			name:      "corrupt data with ErrFail yields error",
+			opts:      []WarcRecordOption{WithSyntaxErrorPolicy(ErrFail)},
+			data:      []byte("NOT A WARC RECORD AT ALL"),
+			wantErrIs: ErrNoRecord,
 		},
 		{
-			name:    "truncated record yields error with strict policy",
-			opts:    []WarcRecordOption{WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail)},
-			data:    []byte("WARC/1.1\r\n"),
-			wantErr: "missing required field",
+			name:      "truncated record yields error with strict policy",
+			opts:      []WarcRecordOption{WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail)},
+			data:      []byte("WARC/1.1\r\n"),
+			wantErrIs: io.ErrUnexpectedEOF,
 		},
 		{
-			name: "truncated record yields record with validation warnings",
-			data: []byte("WARC/1.1\r\n"),
-			wantRecords: []wantRecord{
-				{recordType: 0, idSuffix: "", sizeGt0: true, hasValidation: true},
-			},
+			name:      "truncated record fails with default policy",
+			data:      []byte("WARC/1.1\r\n"),
+			wantErrIs: io.ErrUnexpectedEOF,
 		},
 		{
-			name: "record with validation warnings (bad end-of-record marker)",
-			opts: []WarcRecordOption{WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn)},
-			data: []byte(
-				"WARC/1.1\r\n" +
-					"WARC-Type: warcinfo\r\n" +
-					"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
-					"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120001>\r\n" +
-					"Content-Type: application/warc-fields\r\n" +
-					"Content-Length: 0\r\n" +
-					"\r\n" +
-					"\n\n"), // bad end-of-record marker — \n\n instead of \r\n\r\n
-			wantRecords: []wantRecord{
-				{recordType: Warcinfo, idSuffix: "0001", sizeGt0: true, hasValidation: true},
-			},
+			name:      "incomplete end-of-record marker fails with ErrWarn",
+			opts:      []WarcRecordOption{WithSpecViolationPolicy(ErrWarn)},
+			data:      []byte(strings.TrimSuffix(rec1, "\r\n\r\n") + "\n\n"),
+			wantErrIs: io.ErrUnexpectedEOF,
 		},
 		{
 			name: "garbage after valid records yields records then ErrNoRecord",
@@ -185,29 +171,8 @@ func TestWarcFileReader_Records(t *testing.T) {
 				got = append(got, rec)
 			}
 
-			if tt.wantErr != "" {
-				if err := iterErr; err == nil {
-					t.Fatalf("iterErr: expected an error")
-				}
-				if got, want := iterErr.Error(), tt.wantErr; !strings.Contains(got, want) {
-					t.Errorf("iterErr.Error() = %v, want to contain %v", got, want)
-				}
-				return
-			}
-
-			if tt.wantErrIs != nil {
-				if err := iterErr; err == nil {
-					t.Fatalf("iterErr: expected an error: %s", "expected an error from iterator")
-				}
-				if got, want := iterErr, tt.wantErrIs; !errors.Is(got, want) {
-					t.Errorf("iterErr = %v, want an error matching %v", got, want)
-				}
-			}
-
-			if tt.wantNoErr {
-				if err := iterErr; err != nil {
-					t.Errorf("iterErr error = %v: %s", err, "expected no error from iterator")
-				}
+			if !errors.Is(iterErr, tt.wantErrIs) {
+				t.Errorf("iterErr = %v, want %v", iterErr, tt.wantErrIs)
 			}
 
 			if got, want := len(got), len(tt.wantRecords); got != want {
@@ -306,7 +271,7 @@ func TestWarcFileReader_Records_BreakEarly(t *testing.T) {
 }
 
 func TestWarcFileReader_Records_ValidationWarnings(t *testing.T) {
-	// Feed a stream with garbage prefix (ErrWarn) — Records() should yield
+	// With recovery, a stream with a garbage prefix should yield
 	// the record with validation populated.
 	input := "XX" +
 		"WARC/1.1\r\n" +
@@ -319,8 +284,7 @@ func TestWarcFileReader_Records_ValidationWarnings(t *testing.T) {
 		"\r\n\r\n"
 
 	reader, err := NewWarcFileReaderFromStream(
-		strings.NewReader(input), 0,
-		WithSyntaxErrorPolicy(ErrWarn), WithSpecViolationPolicy(ErrWarn))
+		strings.NewReader(input), 0, WithRecordRecovery(), WithNoValidation())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

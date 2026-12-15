@@ -62,10 +62,9 @@ var (
 	// ErrUnsupportedDigestAlgorithm is returned when an unrecognized digest algorithm is encountered.
 	ErrUnsupportedDigestAlgorithm = errors.New("gowarc: unsupported digest algorithm")
 
-	// ErrNoRecord is returned by [Unmarshaler.Unmarshal] and [WarcFileReader.Next]
-	// when the reader scans past one or more bytes without finding a WARC record
-	// before reaching end-of-file. This distinguishes "stream contained only
-	// unrecognizable data" from a clean EOF on an empty or fully-consumed stream.
+	// ErrNoRecord reports unexpected bytes after optional CR or LF padding
+	// at a record boundary. With [WithRecordRecovery], it indicates that
+	// the reader could not find another record after unexpected bytes.
 	ErrNoRecord = errors.New("gowarc: no WARC record found")
 )
 
@@ -95,6 +94,16 @@ func (e *HeaderFieldError) Error() string {
 	}
 }
 
+// SkippedBytesError reports a gap crossed by [WithRecordRecovery].
+// The gap ends at the recovered record's offset and excludes leading CR/LF padding.
+type SkippedBytesError struct {
+	Count int64
+}
+
+func (e *SkippedBytesError) Error() string {
+	return fmt.Sprintf("gowarc: skipped %d bytes before record", e.Count)
+}
+
 // SyntaxError is used for syntactical errors like wrong line endings.
 // Use [errors.As] to extract position information and wrapped cause programmatically.
 type SyntaxError struct {
@@ -105,10 +114,6 @@ type SyntaxError struct {
 	// Wrapped is the underlying cause, if any. Use [errors.As] or [errors.Is]
 	// to inspect it, or access it directly.
 	Wrapped error
-}
-
-func newSyntaxError(msg string) *SyntaxError {
-	return &SyntaxError{Msg: msg}
 }
 
 func newSyntaxErrorAtLine(msg string, line int) *SyntaxError {

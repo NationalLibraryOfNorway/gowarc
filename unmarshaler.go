@@ -24,7 +24,7 @@ import (
 	"io"
 
 	"github.com/klauspost/compress/gzip"
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/countingreader"
 )
 
 // Unmarshaler is the interface implemented by types that can unmarshal a WARC record.
@@ -35,13 +35,16 @@ import (
 // Unmarshal parses the WARC record from the given reader and returns:
 //   - record: the parsed [WarcRecord]. May be nil if a fatal error occurred.
 //   - offset: the number of bytes that were discarded before the start of the record was found.
-//   - validation: a slice of non-fatal errors discovered during parsing (populated when
-//     an [ErrorPolicy] is set to [ErrWarn]).
+//   - validation: warnings from [ErrWarn] policies and any [SkippedBytesError]
+//     from [WithRecordRecovery].
 //   - err: a fatal error, if any. A nil err does not imply the record is fully valid;
 //     check the validation slice for warnings.
 //
 // If the reader contains multiple records, Unmarshal parses the first record and returns.
-// If the reader contains no records, Unmarshal returns an [io.EOF] error.
+// At a clean end of stream, Unmarshal returns [io.EOF]. CR and LF padding
+// is allowed. Other bytes between records cause [ErrNoRecord] unless
+// [WithRecordRecovery] is enabled. EOF in a signature or record causes
+// [io.ErrUnexpectedEOF], regardless of the validation policy.
 type Unmarshaler interface {
 	Unmarshal(b *bufio.Reader) (record WarcRecord, offset int64, validation []error, err error)
 }
@@ -59,63 +62,102 @@ func NewUnmarshaler(opts ...WarcRecordOption) Unmarshaler {
 
 	u := &unmarshaler{
 		opts:             o,
-		warcFieldsParser: &warcfieldsParser{Options: o},
+		warcFieldsParser: &warcfieldsParser{Options: o, recordHeader: true},
 	}
 	return u
 }
 
+var gzipMagic = []byte{0x1f, 0x8b}
+
 func isGzipMagic(magic []byte) bool {
-	return len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b
+	return bytes.HasPrefix(magic, gzipMagic)
 }
 
 func isWARCMagic(magic []byte) bool {
-	return len(magic) >= 5 && bytes.Equal(magic[:5], warcMagic)
+	return bytes.HasPrefix(magic, warcMagic)
+}
+
+// scanRecordBoundary leaves the signature buffered so the offset points to
+// the first non-padding byte even on failure. Only EOF before a signature is clean.
+func scanRecordBoundary(b *bufio.Reader) (offset int64, compressed bool, err error) {
+	for n := 1; ; {
+		buf, err := b.Peek(n)
+		if err == io.EOF && n > 1 {
+			stage := WARCSignature
+			if buf[0] == gzipMagic[0] {
+				stage = GzipSignature
+			}
+			return offset, false, framingError(stage, fmt.Sprintf("truncated %s: got %q", stage, buf), err)
+		}
+		if err != nil {
+			return offset, false, err
+		}
+		switch {
+		case buf[0] == cr || buf[0] == lf:
+			_, _ = b.Discard(1)
+			offset++
+		case isWARCMagic(buf):
+			return offset, false, nil
+		case isGzipMagic(buf):
+			return offset, true, nil
+		case bytes.HasPrefix(warcMagic, buf) || bytes.HasPrefix(gzipMagic, buf):
+			n++
+		default:
+			return offset, false, ErrNoRecord
+		}
+	}
+}
+
+func (u *unmarshaler) recordStart(b *bufio.Reader) (offset int64, compressed bool, validation []error, err error) {
+	offset, compressed, err = scanRecordBoundary(b)
+	if err == ErrNoRecord && !u.opts.recordRecovery {
+		err = framingError(RecordBoundary, "expected start of record", err)
+		return
+	}
+	if err != ErrNoRecord {
+		return
+	}
+
+	// Keep the first bad offset if the stream ends without another record.
+	first := offset
+	for err == ErrNoRecord {
+		_, _ = b.Discard(1)
+		skipped, gzipStart, scanErr := scanRecordBoundary(b)
+		offset += 1 + skipped
+		compressed, err = gzipStart, scanErr
+		if err == io.EOF {
+			detail := fmt.Sprintf("scanned %d bytes without finding a record", offset-first)
+			return first, false, nil, framingError(RecordBoundary, detail, ErrNoRecord)
+		}
+	}
+	validation = append(validation, &SkippedBytesError{Count: offset - first})
+	return
 }
 
 // Unmarshal implements the Unmarshal method in the Unmarshaler interface.
 func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, validation []error, err error) {
-	var r *bufio.Reader
-	var vErr error
-	isGzip := false
-	var buf []byte
-
-	buf, err = b.Peek(5)
+	offset, isGzip, validation, err := u.recordStart(b)
 	if err != nil {
 		return
 	}
+	// Once the signature is present, EOF cannot mean a clean boundary.
+	defer func() {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+	}()
 
-	// Search for start of new record
-	for !isGzipMagic(buf) && !isWARCMagic(buf) {
-		if u.opts.errSyntax >= ErrFail {
-			err = newSyntaxError("expected start of record")
-			return
-		}
-		if _, err = b.Discard(1); err != nil {
-			return
-		}
-		offset++
-		buf, err = b.Peek(5)
-		if err != nil {
-			if errors.Is(err, io.EOF) && offset > 0 {
-				err = fmt.Errorf("%w: scanned %d bytes without finding WARC magic", ErrNoRecord, offset)
-			}
-			return
-		}
-	}
-	if u.opts.errSyntax >= ErrWarn && offset != 0 {
-		validation = append(validation, newSyntaxError(
-			fmt.Sprintf("record was found %d bytes after expected offset",
-				offset)))
-	}
-
-	if isGzipMagic(buf) {
-		isGzip = true
+	var r *bufio.Reader
+	var vErr error
+	var buf []byte
+	if isGzip {
 		if u.gz == nil {
 			u.gz, err = gzip.NewReader(b)
 		} else {
 			err = u.gz.Reset(b)
 		}
 		if err != nil {
+			err = framingError(GzipHeader, "", err)
 			return
 		}
 		u.gz.Multistream(false)
@@ -140,6 +182,7 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	// Find WARC version
 	buf, err = r.ReadBytes('\n')
 	if err != nil {
+		err = framingError(RecordVersion, "", err)
 		return
 	}
 	lineNumber++
@@ -226,28 +269,14 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 
 	// Validate end of record marker
 	buf, vErr = r.Peek(4)
-	if u.opts.headerOnly && vErr != nil && !errors.Is(vErr, io.EOF) {
-		err = vErr
+	if vErr != nil {
+		err = markerError(buf, vErr)
 		return
 	}
 	if bytes.Equal(buf, crlfcrlf) {
 		_, _ = r.Discard(4)
-	} else if len(buf) == 0 {
-		vErr = fmt.Errorf("too few bytes in end of record marker. Expected %q, was %q", crlfcrlf, buf)
-	} else if len(buf) == 1 && buf[0] == lf {
-		vErr = fmt.Errorf("missing carriage return in end of record marker. Expected %q, was %q", crlfcrlf, buf)
-		_, _ = r.Discard(1)
-	} else if len(buf) == 2 && buf[0] == lf && buf[1] == lf {
-		vErr = fmt.Errorf("missing carriage return in end of record marker. Expected %q, was %q", crlfcrlf, buf)
-		_, _ = r.Discard(2)
-	} else if len(buf) < 4 {
-		vErr = fmt.Errorf("too few bytes in end of record marker. Expected %q, was %q", crlfcrlf, buf)
-		_, _ = r.Discard(len(buf))
 	} else if u.opts.headerOnly {
 		vErr = fmt.Errorf("invalid end of record marker. Expected %q, was %q", crlfcrlf, buf)
-	} else if err == io.EOF {
-		vErr = fmt.Errorf("unexpected end of record. Expected %q, was %q", crlfcrlf, buf)
-		_, _ = r.Discard(len(buf))
 	}
 	if vErr != nil {
 		switch u.opts.errSpec {
@@ -265,7 +294,7 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 			err = nil
 		}
 		if cerr := u.gz.Close(); err != nil || cerr != nil {
-			err = errors.Join(err, cerr)
+			err = framingError(GzipTrailer, "", errors.Join(err, cerr))
 			return
 		}
 	}
@@ -274,7 +303,23 @@ func (u *unmarshaler) Unmarshal(b *bufio.Reader) (rec WarcRecord, offset int64, 
 	return
 }
 
-func (record *warcRecord) readBlock(r io.Reader) ([]error, error) {
+// blockSource remembers physical read failures even if a content parser
+// interprets the failure as the end of its own bounded input.
+type blockSource struct {
+	r   io.Reader
+	err error
+}
+
+func (s *blockSource) Read(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	n, err := s.r.Read(p)
+	s.err = err
+	return n, err
+}
+
+func (record *warcRecord) readBlock(r io.Reader) (validation []error, err error) {
 	record.closer = func() error {
 		if record.block != nil {
 			return record.block.Close()
@@ -283,8 +328,14 @@ func (record *warcRecord) readBlock(r io.Reader) ([]error, error) {
 	}
 
 	length, _ := record.headers.GetInt64(ContentLength)
-	content := countingreader.NewLimited(r, length)
-	validation, err := record.parseBlock(content)
+	source := &blockSource{r: r}
+	content := countingreader.NewLimited(source, length)
+	defer func() {
+		if source.err != nil {
+			err = blockReadError(length, content.N(), source.err)
+		}
+	}()
+	validation, err = record.parseBlock(content)
 	if err != nil {
 		return validation, err
 	}
@@ -314,14 +365,5 @@ func drainBlock(r io.Reader, headers *WarcFields) error {
 		return newHeaderFieldError(ContentLength, err.Error())
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(r, length))
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return err
-	}
-	if n != length {
-		if err == nil {
-			err = io.ErrUnexpectedEOF
-		}
-		return errors.Join(&ContentLengthError{Expected: length, Actual: n}, err)
-	}
-	return err
+	return blockReadError(length, n, err)
 }

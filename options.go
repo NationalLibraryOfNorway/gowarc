@@ -19,7 +19,7 @@ package gowarc
 import (
 	"uuid"
 
-	"github.com/nationallibraryofnorway/gowarc/v4/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
 	"github.com/nationallibraryofnorway/whatwg-url/url"
 )
 
@@ -31,6 +31,7 @@ type warcRecordOptions struct {
 	errBlock                 ErrorPolicy
 	skipParseBlock           bool
 	headerOnly               bool
+	recordRecovery           bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
 	addMissingContentLength  bool
@@ -272,6 +273,19 @@ func WithFixWarcFieldsBlockErrors(fixWarcFieldsBlockErrors bool) WarcRecordOptio
 func WithSkipParseBlock() WarcRecordOption {
 	return func(o *warcRecordOptions) {
 		o.skipParseBlock = true
+	}
+}
+
+// WithRecordRecovery scans past unexpected bytes at a record boundary to
+// find the next WARC or gzip signature. A [SkippedBytesError] is reported in
+// [Record.Validation] or the validation returned by [Unmarshaler.Unmarshal],
+// even with [WithNoValidation]. CR and LF padding needs no recovery.
+//
+// Recovery does not suppress truncation, read errors or record parsing errors.
+// If no signature follows the skipped bytes, the reader returns [ErrNoRecord].
+func WithRecordRecovery() WarcRecordOption {
+	return func(o *warcRecordOptions) {
+		o.recordRecovery = true
 	}
 }
 
