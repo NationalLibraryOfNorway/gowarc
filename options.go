@@ -316,7 +316,8 @@ func WithRecordRecovery() WarcRecordOption {
 }
 
 // WithHeaderOnly makes readers parse WARC headers and discard the content block.
-// It applies to [NewUnmarshaler], [NewWarcFileReader], and [NewWarcFileReaderFromStream].
+// It applies to [NewUnmarshaler], [NewWarcFileReader], [NewWarcFileReaderFromStream]
+// and [NewSequentialGzipReader].
 //
 // An unusable Content-Length or a short block is fatal.
 // [WithPartialRecords] and [WithRawBlockFallback] require

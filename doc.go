@@ -36,6 +36,8 @@ Use [WarcFileWriter], initialized with [NewWarcFileWriter], to write WARC files.
 To parse single WARC records, use the [Unmarshaler] initialized with [NewUnmarshaler].
 
 To read entire WARC files, employ the [WarcFileReader] initialized through [NewWarcFileReader].
+For gzip archives where records share or span members, use [NewSequentialGzipReader]
+to read records with offsets in the decompressed stream.
 
 # Validation and repair
 

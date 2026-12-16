@@ -41,6 +41,8 @@ import (
 //     check the validation slice for warnings.
 //
 // If the reader contains multiple records, Unmarshal parses the first record and returns.
+// Each gzip member must contain one record. Additional non-padding bytes
+// in the member cause [ErrGzipMemberTrailingData] before returning the record.
 // At a clean end of stream, Unmarshal returns [io.EOF]. CR and LF padding
 // is allowed. Other bytes between records cause [ErrNoRecord] unless
 // [WithRecordRecovery] is enabled. Truncation returns [IncompleteRecordError].
@@ -319,12 +321,26 @@ func (u *unmarshaler) readFrame(b *bufio.Reader, isGzip bool, frame *recordFrame
 		}
 	}
 	if isGzip {
-		// Drain gzip reader to ensure gzip checksum is validated
-		if _, err = io.Copy(io.Discard, u.gz); err != nil {
-			err = framingError(GzipTrailer, "", err)
-		}
+		err = checkGzipMemberEnd(r)
 	}
 	return
+}
+
+// Read through the same buffer as the parser so we see any read-ahead.
+// With Multistream(false), EOF verifies the trailer and leaves the next
+// member untouched.
+func checkGzipMemberEnd(r *bufio.Reader) error {
+	for {
+		c, err := r.ReadByte()
+		switch {
+		case err == io.EOF:
+			return nil
+		case err != nil:
+			return framingError(GzipTrailer, "", err)
+		case c != cr && c != lf:
+			return framingError(RecordBoundary, "", ErrGzipMemberTrailingData)
+		}
+	}
 }
 
 // blockSource remembers physical read failures even if a content parser

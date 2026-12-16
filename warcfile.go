@@ -709,6 +709,10 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 		}
 	}
 
+	return newStreamReader(r, offset, o), nil
+}
+
+func newStreamReader(r io.Reader, offset int64, o *warcRecordOptions) *WarcFileReader {
 	wf := &WarcFileReader{
 		file:           r,
 		initialOffset:  offset,
@@ -719,7 +723,7 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 	buf := inputBufPool.Get().(*bufio.Reader)
 	buf.Reset(wf.countingReader)
 	wf.bufferedReader = buf
-	return wf, nil
+	return wf
 }
 
 // Next reads the next [Record] from the WarcFileReader.
@@ -742,6 +746,8 @@ func NewWarcFileReaderFromStream(r io.Reader, offset int64, opts ...WarcRecordOp
 //
 // Boundary checks are independent of validation. After optional CR/LF padding,
 // unexpected bytes cause [ErrNoRecord] unless [WithRecordRecovery] is enabled.
+// Additional non-padding data within a gzip member always causes
+// [ErrGzipMemberTrailingData]. Use [NewSequentialGzipReader] for shared members.
 // Truncation returns an [IncompleteRecordError] wrapping [io.ErrUnexpectedEOF].
 // With [WithPartialRecords], the returned record may contain a raw block even
 // on error. The caller must close it.
