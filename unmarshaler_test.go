@@ -932,9 +932,9 @@ func Test_unmarshaler_Unmarshal(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 
-			u := NewUnmarshaler(tt.opts...)
+			u := testDecoder(tt.opts...)
 			data := bufio.NewReader(strings.NewReader(tt.input))
-			gotRecord, gotOffset, validation, err1 := u.Unmarshal(data)
+			gotRecord, gotOffset, validation, err1 := u.read(data)
 
 			if err1 != nil && tt.wantErr {
 				return
@@ -1004,8 +1004,6 @@ func Test_unmarshaler_Unmarshal(t *testing.T) {
 	}
 }
 
-var unmarshallerBenchmarkResult any
-
 func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrFail(t *testing.T) {
 	input := "GARBAGE" +
 		"WARC/1.0\r\n" +
@@ -1017,9 +1015,9 @@ func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrFail(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(strings.NewReader(input))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if !errors.Is(err, ErrNoRecord) {
 		t.Errorf("got %v, want ErrNoRecord", err)
 	}
@@ -1036,9 +1034,9 @@ func Test_unmarshaler_Unmarshal_GarbageBeforeRecord_ErrWarn(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithRecordRecovery(), WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
+	u := testDecoder(WithRecordRecovery(), WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
 	data := bufio.NewReader(strings.NewReader(input))
-	rec, offset, validation, err := u.Unmarshal(data)
+	rec, offset, validation, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1068,9 +1066,9 @@ func Test_unmarshaler_Unmarshal_UnsupportedVersion_ErrFail(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(strings.NewReader(input))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -1089,10 +1087,10 @@ func Test_unmarshaler_Unmarshal_UnsupportedVersion_ErrWarn(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn),
+	u := testDecoder(WithSpecViolationPolicy(ErrWarn), WithSyntaxErrorPolicy(ErrWarn),
 		WithUnknownRecordTypePolicy(ErrIgnore))
 	data := bufio.NewReader(strings.NewReader(input))
-	rec, _, validation, err := u.Unmarshal(data)
+	rec, _, validation, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1119,9 +1117,9 @@ func Test_unmarshaler_Unmarshal_MissingCRLF_ErrFail(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(strings.NewReader(input))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -1140,9 +1138,9 @@ func Test_unmarshaler_Unmarshal_MissingCRLF_ErrWarn(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrWarn))
 	data := bufio.NewReader(strings.NewReader(input))
-	rec, _, validation, err := u.Unmarshal(data)
+	rec, _, validation, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1179,9 +1177,9 @@ func Test_unmarshaler_Unmarshal_GzipRecord(t *testing.T) {
 		t.Fatalf("z.Close() error = %v", err)
 	}
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(bytes.NewReader(buf.Bytes()))
-	rec, _, _, err := u.Unmarshal(data)
+	rec, _, _, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1217,11 +1215,11 @@ func Test_unmarshaler_Unmarshal_GzipRecord_Reuse(t *testing.T) {
 	_, _ = z2.Write([]byte(record))
 	_ = z2.Close()
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(bytes.NewReader(buf.Bytes()))
 
 	// First unmarshal creates gz reader
-	rec1, _, _, err := u.Unmarshal(data)
+	rec1, _, _, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1232,7 +1230,7 @@ func Test_unmarshaler_Unmarshal_GzipRecord_Reuse(t *testing.T) {
 	}()
 
 	// Second unmarshal reuses gz reader
-	rec2, _, _, err := u.Unmarshal(data)
+	rec2, _, _, err := u.read(data)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1244,9 +1242,9 @@ func Test_unmarshaler_Unmarshal_GzipRecord_Reuse(t *testing.T) {
 }
 
 func Test_unmarshaler_Unmarshal_ShortInput(t *testing.T) {
-	u := NewUnmarshaler()
+	u := testDecoder()
 	data := bufio.NewReader(strings.NewReader("WA"))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -1254,10 +1252,10 @@ func Test_unmarshaler_Unmarshal_ShortInput(t *testing.T) {
 
 func Test_unmarshaler_Unmarshal_MissingVersion(t *testing.T) {
 	input := "NOT-WARC\r\n"
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
 	// Pad enough bytes so Peek(5) works
 	data := bufio.NewReader(strings.NewReader(input))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -1273,9 +1271,9 @@ func Test_unmarshaler_Unmarshal_EndOfRecordMarker_Missing(t *testing.T) {
 		"\r\n"
 	// Missing \r\n\r\n at the end
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrFail))
 	data := bufio.NewReader(strings.NewReader(input))
-	_, _, _, err := u.Unmarshal(data)
+	_, _, _, err := u.read(data)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -1285,8 +1283,8 @@ func TestUnmarshalTruncatedEndMarker(t *testing.T) {
 	record := strings.TrimSuffix(minimalRecord("warcinfo", "0001"), "\r\n\r\n")
 	for _, marker := range []string{"", "\n", "\n\n", "\r\n", "\r\n\r"} {
 		for _, policy := range []ErrorPolicy{ErrIgnore, ErrWarn, ErrFail} {
-			u := NewUnmarshaler(WithSpecViolationPolicy(policy))
-			rec, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record + marker)))
+			u := testDecoder(WithSpecViolationPolicy(policy))
+			rec, _, _, err := u.read(bufio.NewReader(strings.NewReader(record + marker)))
 			if rec != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Errorf("marker %q, policy %v: got %v, %v, want nil, unexpected EOF", marker, policy, rec, err)
 			}
@@ -1294,42 +1292,54 @@ func TestUnmarshalTruncatedEndMarker(t *testing.T) {
 	}
 }
 
-func BenchmarkUnmarshaler_Unmarshal_compressed(b *testing.B) {
-	record := "WARC/1.0\r\n" +
-		"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"WARC-Type: response\r\n" +
-		"Content-Type: application/http;msgtype=response\r\n" +
-		"Warc-Block-Digest: sha1:B285747AD7CC57AA74BCE2E30B453C8D1CB71BA4\r\n" +
-		"Content-Length: 257\r\n" +
-		"\r\n" +
-		"HTTP/1.1 200 OK\nDate: Tue, 19 Sep 2016 17:18:40 GMT\nServer: Apache/2.0.54 (Ubuntu)\n" +
-		"Last-Modified: Mon, 16 Jun 2013 22:28:51 GMT\nETag: \"3e45-67e-2ed02ec0\"\nAccept-Ranges: bytes\n" +
-		"Content-Length: 19\nConnection: close\nContent-Type: text/plain\n\nThis is the content"
-
-	recordCompressed := &bytes.Buffer{}
-
-	z := gzip.NewWriter(recordCompressed)
-	_, _ = z.Write([]byte(record))
-	_ = z.Close()
-
-	u := NewUnmarshaler(WithNoValidation())
-	r := bytes.NewReader(recordCompressed.Bytes())
-	data := bufio.NewReader(r)
-
-	for b.Loop() {
-		r.Reset(recordCompressed.Bytes())
-		data.Reset(r)
-		gotRecord, _, _, _ := u.Unmarshal(data)
-		unmarshallerBenchmarkResult = gotRecord.Close()
+func BenchmarkReaderGzip(b *testing.B) {
+	body := "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n" + strings.Repeat("x", 4096)
+	wire := headerOnlyWire("response", "application/http; msgtype=response", fmt.Sprintf("Content-Length: %d\r\n", len(body)), body) + "\r\n\r\n"
+	var member bytes.Buffer
+	z := gzip.NewWriter(&member)
+	if _, err := io.WriteString(z, wire); err != nil {
+		b.Fatal(err)
+	}
+	checkClose(b, z)
+	const count = 32
+	input := bytes.Repeat(member.Bytes(), count)
+	for _, mode := range []ReadMode{RecordAligned, Sequential} {
+		for _, header := range []bool{false, true} {
+			b.Run(fmt.Sprintf("sequential=%t/header=%t", mode == Sequential, header), func(b *testing.B) {
+				var opts []WarcRecordOption
+				if header {
+					opts = append(opts, WithHeaderOnly())
+				}
+				b.ReportAllocs()
+				b.SetBytes(int64(count * len(wire)))
+				for b.Loop() {
+					r, err := NewReader(bytes.NewReader(input), ReaderConfig{Mode: mode}, opts...)
+					if err != nil {
+						b.Fatal(err)
+					}
+					n := 0
+					for rec, err := range r.Records() {
+						checkClose(b, rec)
+						if err != nil {
+							b.Fatal(err)
+						}
+						n++
+					}
+					checkClose(b, r)
+					if n != count {
+						b.Fatalf("read %d records", n)
+					}
+				}
+			})
+		}
 	}
 }
 
 func Test_Unmarshal_CorruptGzip(t *testing.T) {
 	// Feed valid gzip magic bytes but corrupt body so gzip.NewReader fails
 	corruptGzip := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	_, _, _, err := u.Unmarshal(bufio.NewReader(bytes.NewReader(corruptGzip)))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	_, _, _, err := u.read(bufio.NewReader(bytes.NewReader(corruptGzip)))
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
@@ -1342,8 +1352,8 @@ func Test_Unmarshal_GzipNonWARCContent(t *testing.T) {
 	_, _ = gz.Write([]byte("NOT A WARC RECORD\r\n\r\n"))
 	_ = gz.Close()
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	_, _, _, err := u.Unmarshal(bufio.NewReader(&buf))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	_, _, _, err := u.read(bufio.NewReader(&buf))
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
@@ -1363,8 +1373,8 @@ func Test_Unmarshal_MissingCR_ErrFail(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSyntaxErrorPolicy(ErrFail))
-	_, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
+	u := testDecoder(WithSyntaxErrorPolicy(ErrFail))
+	_, _, _, err := u.read(bufio.NewReader(strings.NewReader(record)))
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
@@ -1384,8 +1394,8 @@ func Test_Unmarshal_MissingCR_ErrWarn(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSyntaxErrorPolicy(ErrWarn), WithSpecViolationPolicy(ErrIgnore))
-	rec, _, v, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
+	u := testDecoder(WithSyntaxErrorPolicy(ErrWarn), WithSpecViolationPolicy(ErrIgnore))
+	rec, _, v, err := u.read(bufio.NewReader(strings.NewReader(record)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1415,9 +1425,9 @@ func Test_Unmarshal_GzipReuseReset(t *testing.T) {
 	_, _ = gz.Write([]byte(record))
 	_ = gz.Close()
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
 	// First call initializes u.gz
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(bytes.NewReader(compressed.Bytes())))
+	rec, _, _, err := u.read(bufio.NewReader(bytes.NewReader(compressed.Bytes())))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1425,7 +1435,7 @@ func Test_Unmarshal_GzipReuseReset(t *testing.T) {
 
 	// Second call with corrupt gzip triggers gz.Reset() error path
 	corruptGzip := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
-	_, _, _, err = u.Unmarshal(bufio.NewReader(bytes.NewReader(corruptGzip)))
+	_, _, _, err = u.read(bufio.NewReader(bytes.NewReader(corruptGzip)))
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
@@ -1443,9 +1453,14 @@ func Test_Unmarshal_ValidateDigestError(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrIgnore))
-	_, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(record)))
+	u := testDecoder(WithSpecViolationPolicy(ErrFail), WithSyntaxErrorPolicy(ErrIgnore))
+	_, _, _, err := u.read(bufio.NewReader(strings.NewReader(record)))
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
+}
+
+// testDecoder lets the original single-frame fixtures exercise the archive decoder directly.
+func testDecoder(opts ...WarcRecordOption) *archiveDecoder {
+	return newDecoder(newOptions(opts...), Physical)
 }

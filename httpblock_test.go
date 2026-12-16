@@ -14,7 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
 )
 
 func TestHTTPTransferFramingDigests(t *testing.T) {
@@ -67,13 +67,13 @@ func TestHTTPTransferFramingDigests(t *testing.T) {
 			}
 			check(rec)
 			var wire bytes.Buffer
-			if _, _, err := NewMarshaler().Marshal(&wire, rec, 0); err != nil {
+			if _, err := WriteRecord(&wire, rec); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.HasSuffix(wire.Bytes(), []byte(raw+"\r\n\r\n")) {
 				t.Fatal("serialized HTTP block differs from the original")
 			}
-			parsed, _, warnings, err := NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(&wire))
+			parsed, _, warnings, err := testDecoder(opts...).read(bufio.NewReader(&wire))
 			if err != nil || len(warnings) != 0 {
 				t.Fatalf("unmarshal: %v, %v", err, warnings)
 			}
@@ -1169,8 +1169,8 @@ func Test_httpResponseBlock_Write_RawBytesError(t *testing.T) {
 		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1205,8 +1205,8 @@ func Test_httpRequestBlock_Write_RawBytesError(t *testing.T) {
 		"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1250,7 +1250,7 @@ func TestStreamedChunkedNext(t *testing.T) {
 				raw := head + tc.body
 				wire := headerOnlyWire("response", "application/http", fmt.Sprintf("Content-Length: %d\r\n", len(raw))+tc.fields, raw) + "\r\n\r\n"
 				next := headerOnlyWire("resource", "text/plain", "Content-Length: 0\r\n", "") + "\r\n\r\n"
-				r, err := NewWarcFileReaderFromStream(strings.NewReader(wire+next), 0, WithBufferMaxMemBytes(limit), WithDefaultDigestEncoding(Base16), WithAddMissingDigest(true))
+				r, err := NewReader(strings.NewReader(wire+next), ReaderConfig{}, WithBufferMaxMemBytes(limit), WithDefaultDigestEncoding(Base16), WithAddMissingDigest(true))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1305,7 +1305,7 @@ func TestStreamedChunkedNextIOErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
-			r, err := NewWarcFileReaderFromStream(src, 0, WithBufferMaxMemBytes(1), WithBufferTmpDir(tc.dir))
+			r, err := NewReader(src, ReaderConfig{}, WithBufferMaxMemBytes(1), WithBufferTmpDir(tc.dir))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,5 +1,5 @@
 [![Tests](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml/badge.svg?event=push)](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v5.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v6.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6)
 
 [Releases](https://github.com/nationallibraryofnorway/gowarc/releases) · [Apache-2.0 license](LICENSE)
 
@@ -7,24 +7,30 @@
 
 A library for creating, parsing and evaluating WARC-files, written in go.
 
-## Migrating to v5
+## Migrating to v6
 
-Change imports to `github.com/nationallibraryofnorway/gowarc/v5`.
+Change imports to `github.com/nationallibraryofnorway/gowarc/v6`. Use `Open(path, cfg, opts...)` or
+`NewReader(src, cfg, opts...)` for all layouts. Replace single-record
+`Unmarshal` calls with `Next()` and reuse the reader to retain buffered bytes.
+Both `Next()` and `Records()` return a `Record` with a `Position`. Check
+`rec.PhysicalRange()` before persisting an offset. Plain inputs retain
+physical positions in either mode.
 
 ### Reading gzip archives
 
 [WARC 1.1 Annex D](https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1-annotated/#annex-d-informative-compression-recommendations)
 recommends compressing each record independently for random access. This
-layout is optional. Choose the reader according to the offsets you need.
+layout is optional. Choose the mode according to the offsets you need.
 
-- `WarcFileReader` reports physical file offsets and sizes. It and
-  `Unmarshaler` require one complete record per gzip member. Non-padding
+- `ReaderConfig{}` defaults to `RecordAligned`. It reports physical file
+  offsets and sizes and requires one complete record per gzip member. Non-padding
   bytes after the record cause `ErrGzipMemberTrailingData` before the
   reader returns that record, even with recovery or validation disabled.
   A record cut short by a member boundary is reported as incomplete.
-- `NewSequentialGzipReader` reads gzip members as one decompressed stream.
-  Records can share a member or span members. Use `UncompressedOffset` and
-  `UncompressedSize` only with the decompressed data. Exhaust the iterator
+- `ReaderConfig{Mode: Sequential}` reads gzip members as one decompressed
+  stream starting at zero. Records can share a member or span members.
+  All gzip positions have `Space == Uncompressed`, including members
+  containing a single record. Exhaust the iterator
   to catch integrity errors that may arrive after the last record.
 
 For example, to convert a gzip archive to independently compressed records,
@@ -34,25 +40,66 @@ parsed records and can change their original wire representation.
 
 ```go
 func recompress(src io.Reader, dst io.Writer) (err error) {
-    reader, err := gowarc.NewSequentialGzipReader(src, gowarc.WithStrictValidation())
+    reader, err := gowarc.NewReader(src, gowarc.ReaderConfig{Mode: gowarc.Sequential}, gowarc.WithStrictValidation())
     if err != nil {
         return err
     }
     defer func() { err = errors.Join(err, reader.Close()) }()
-    marshaler := gowarc.NewMarshaler()
+    writer, err := gowarc.NewWriter(dst, gowarc.WriterConfig{Compression: gowarc.Gzip})
+    if err != nil {
+        return err
+    }
+    defer func() { err = errors.Join(err, writer.Close()) }()
     for rec, readErr := range reader.Records() {
         if readErr != nil {
             return errors.Join(readErr, rec.Close())
         }
-        member := gzip.NewWriter(dst) // compress/gzip
-        _, _, writeErr := marshaler.Marshal(member, rec.WarcRecord, 0)
-        if err := errors.Join(writeErr, member.Close(), rec.Close()); err != nil {
+        _, writeErr := writer.Write(rec.WarcRecord)
+        if err := errors.Join(writeErr, rec.Close()); err != nil {
             return err
         }
     }
     return nil
 }
 ```
+
+### Writing in v6
+
+| Task | API |
+| --- | --- |
+| Serialize one uncompressed record | `WriteRecord(dst, record)` returns a byte count and error |
+| Write to an existing stream | `NewWriter(dst, WriterConfig{})` defaults to plain WARC |
+| Manage output files | `NewFileWriter(opts...)` defaults to gzip with a 1 GiB rotation target |
+| Write multiple files concurrently | `NewWriterPool(count, opts...)` distributes requests round-robin |
+
+These APIs replace `Marshaler` and `WarcFileWriter`. Constructors return errors.
+The old segmentation and custom marshaler options have been removed.
+All writers borrow records. Close each record yourself, including after a
+failed write. A stream writer also leaves its destination open. Use
+`WriterConfig.Offset` to label the starting position when appending to an
+already positioned destination.
+
+Each successful `Write` returns a `WriteResult`. Its `Position` measures the
+physical bytes, including the complete gzip member when compressed.
+File writers also return the final base filename, which becomes available on disk after
+successful rotation or close. Check the errors from both writing and closing.
+If the final filename already exists, publication fails and the new archive
+stays under its temporary name. Use unique prefixes for independent writers sharing a directory.
+Linux uses a no-replace rename when supported. The Linux fallback and
+other Unix platforms require hard-link support.
+
+File writers and pools support concurrent calls. Use `WriteBatch` for
+related records. A batch stays on one writer and may span file rotations.
+The writer checks that all blocks are available before starting a batch.
+A subsequent error returns the successful prefix without rolling back bytes.
+Generated warcinfo and concurrent references affect only serialized headers.
+
+After an output failure, discard the stream writer. A file writer closes
+the affected file under its temporary name (default `.open`) and starts a
+fresh file on the next request. Earlier records can still refer to that
+file. Use `WithFailedFileHook` to handle the retained path and error.
+A failed post-publication hook leaves the final file in place. Hooks run
+synchronously and must not reenter the writer or pool.
 
 ### Record framing and recovery
 
@@ -65,18 +112,17 @@ every read and exhaust `Records()` to check the entire archive. Use
 `*gowarc.ContentLengthError` with the declared and actual byte counts.
 
 Choose recovery options independently. The same options apply to
-`Unmarshal`, `Next` and `Records`.
+`Next` and `Records`.
 
 | Situation | Reader option | Result |
 | --- | --- | --- |
-| Unexpected bytes between records | `WithRecordRecovery()` | Scan for the next WARC or gzip signature. A `SkippedBytesError` reports the gap ending at the next record's offset. A failed scan returns `ErrNoRecord`. |
+| Unexpected bytes between records | `WithRecordRecovery()` | Scan for the next WARC signature or, on physical input, gzip signature. A `SkippedBytesError` reports the gap ending at the next record's offset. A failed scan returns `ErrNoRecord`. |
 | Incomplete record | Default | Return an `IncompleteRecordError` and no record. |
 | Inspect surviving block bytes | `WithPartialRecords()` | Return the same error and, when a usable header and length are available, a record containing the original parsed header and a raw block. |
 | Complete block with malformed embedded content | `WithRawBlockFallback()` | Keep the original block bytes in a generic block with a `RawBlockFallbackError` finding. Healthy HTTP blocks retain their specialized types. |
 
 Inspect `Record.Validation` for recovery findings even when validation is
-disabled. The direct unmarshaler returns the same findings in its validation
-slice. A malformed HTTP chunk inside a complete WARC can have its own EOF
+disabled. A malformed HTTP chunk inside a complete WARC can have its own EOF
 error. Check the typed finding before deciding how to handle the record.
 
 Use `errors.As` to inspect `*gowarc.IncompleteRecordError` with or without
@@ -179,7 +225,7 @@ original value, including when a warning is returned.
 ### Installation
 
 ```
-$ go get github.com/nationallibraryofnorway/gowarc/v5
+$ go get github.com/nationallibraryofnorway/gowarc/v6
 ```
 
 ### Create a new WARC record
@@ -191,7 +237,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/nationallibraryofnorway/gowarc/v5"
+	"github.com/nationallibraryofnorway/gowarc/v6"
 )
 
 func main() {
@@ -216,7 +262,7 @@ func main() {
 
 ### godoc
 
-For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5
+For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6
 
 
 ## Command line tools

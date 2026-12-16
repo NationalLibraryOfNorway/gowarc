@@ -150,7 +150,7 @@ func TestWarcFileReader_Records(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reader, err := NewWarcFileReaderFromStream(bytes.NewReader(tt.data), 0, tt.opts...)
+			reader, err := NewReader(bytes.NewReader(tt.data), ReaderConfig{}, tt.opts...)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -239,8 +239,8 @@ func TestWarcFileReader_Records_BreakEarly(t *testing.T) {
 	rec2 := minimalRecord("warcinfo", "0002")
 	rec3 := minimalRecord("warcinfo", "0003")
 
-	reader, err := NewWarcFileReaderFromStream(
-		bytes.NewReader([]byte(rec1+rec2+rec3)), 0)
+	reader, err := NewReader(
+		bytes.NewReader([]byte(rec1+rec2+rec3)), ReaderConfig{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -283,8 +283,8 @@ func TestWarcFileReader_Records_ValidationWarnings(t *testing.T) {
 		"\r\n" +
 		"\r\n\r\n"
 
-	reader, err := NewWarcFileReaderFromStream(
-		strings.NewReader(input), 0, WithRecordRecovery(), WithNoValidation())
+	reader, err := NewReader(
+		strings.NewReader(input), ReaderConfig{}, WithRecordRecovery(), WithNoValidation())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -331,22 +331,22 @@ func TestWarcFileReader_Records_SizeCoversFullRecord(t *testing.T) {
 		Pattern:   "%{prefix}s%{ts}s.warc",
 		Extension: "warc",
 	}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
-	res := w.Write(createTestRecord(), createTestRecord())
+	a, b := createTestRecord(), createTestRecord()
+	defer checkClose(t, a)
+	defer checkClose(t, b)
+	res, err := w.WriteBatch(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, want := len(res), 2; got != want {
 		t.Fatalf("len(res) = %v, want %v", got, want)
 	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
-	}
-	if err := res[1].Err; err != nil {
-		t.Fatalf("res[1].Err error = %v", err)
-	}
+
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
 	}
@@ -356,7 +356,7 @@ func TestWarcFileReader_Records_SizeCoversFullRecord(t *testing.T) {
 		t.Fatalf("len(files) = %v, want %v", got, want)
 	}
 
-	reader, err := NewWarcFileReader(dir+"/"+files[0], 0)
+	reader, err := Open(dir+"/"+files[0], ReaderConfig{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

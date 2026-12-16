@@ -29,20 +29,22 @@ For more details, visit the WARC specification: https://iipc.github.io/warc-spec
 The [WarcRecordBuilder], initialized via [NewRecordBuilder], is the primary tool for creating WARC records.
 By default, the WarcRecordBuilder generates a record id and calculates the 'Content-Length' and 'WARC-Block-Digest'.
 
-Use [WarcFileWriter], initialized with [NewWarcFileWriter], to write WARC files.
+Use [WriteRecord] for a single uncompressed record or [NewWriter] for a
+plain or record-aligned gzip stream. [NewFileWriter] manages file creation
+and rotation. [NewWriterPool] distributes requests across independent files.
+Callers retain ownership of each record and must close it after use.
 
 # WARC record parsing
 
-To parse single WARC records, use the [Unmarshaler] initialized with [NewUnmarshaler].
-
-To read entire WARC files, employ the [WarcFileReader] initialized through [NewWarcFileReader].
-For gzip archives where records share or span members, use [NewSequentialGzipReader]
-to read records with offsets in the decompressed stream.
+Use [Open] for files or [NewReader] for streams. Read a single record with
+[Reader.Next] or iterate with [Reader.Records]. Use [Sequential] for gzip
+archives where records share or span members. This reports decompressed
+positions. Use [Position.PhysicalRange] before storing a file offset.
 
 # Validation and repair
 
 The gowarc package supports validation during both the creation and parsing of WARC records.
 Control over the scope of validation and the handling of validation errors can be achieved by setting the appropriate
-options in the [WarcRecordBuilder], [Unmarshaler], or [WarcFileReader].
+options in the [WarcRecordBuilder] or [Reader].
 */
 package gowarc

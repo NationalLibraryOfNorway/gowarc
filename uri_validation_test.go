@@ -184,7 +184,7 @@ func TestURIValidationRecordPaths(t *testing.T) {
 							fmt.Fprintf(&raw, "%s: %s\r\n", nv.Name, nv.Value)
 						}
 						raw.WriteString("\r\n\r\n\r\n")
-						record, _, warnings, err = NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(strings.NewReader(raw.String())))
+						record, _, warnings, err = testDecoder(opts...).read(bufio.NewReader(strings.NewReader(raw.String())))
 					}
 					if record != nil {
 						defer func() {

@@ -20,7 +20,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
 )
 
 // Block is the interface used to represent the content of a WARC record as specified by the WARC specification:

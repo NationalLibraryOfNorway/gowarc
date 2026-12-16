@@ -25,7 +25,7 @@ import (
 	"testing"
 )
 
-func TestDefaultMarshaler_Marshal(t *testing.T) {
+func TestWriteRecordWire(t *testing.T) {
 	tests := []struct {
 		name         string
 		recordType   RecordType
@@ -130,18 +130,12 @@ func TestDefaultMarshaler_Marshal(t *testing.T) {
 			}()
 
 			// Marshal record
-			marshaler := NewMarshaler()
 			var buf bytes.Buffer
-			continuation, size, err := marshaler.Marshal(&buf, record, 0)
+			size, err := WriteRecord(&buf, record)
 
 			// Verify no error
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
-			}
-
-			// Verify no continuation (segmentation not implemented)
-			if got := continuation; got != nil {
-				t.Errorf("continuation = %v, want nil", got)
 			}
 
 			// Verify size is positive
@@ -188,38 +182,7 @@ func TestDefaultMarshaler_Marshal(t *testing.T) {
 	}
 }
 
-func TestDefaultMarshaler_MarshalWithMaxSize(t *testing.T) {
-	// Create a simple record
-	headers := &WarcFields{
-		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-record-id>"},
-		&nameValue{Name: WarcDate, Value: "2024-01-01T00:00:00Z"},
-		&nameValue{Name: ContentType, Value: "text/plain"},
-		&nameValue{Name: ContentLength, Value: "5"},
-	}
-	record := createMarshalerTestRecord(Resource, headers, "Hello")
-	defer func() {
-		if err := record.Close(); err != nil {
-			t.Errorf("record.Close() error = %v", err)
-		}
-	}()
-
-	// Marshal with maxSize (currently not implemented, so should ignore)
-	marshaler := NewMarshaler()
-	var buf bytes.Buffer
-	continuation, size, err := marshaler.Marshal(&buf, record, 100)
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := continuation; got != nil {
-		t.Errorf("continuation = %v, want nil", got)
-	} // Segmentation not implemented yet
-	if got, bound := size, int64(0); got <= bound {
-		t.Errorf("size = %v, want > %v", got, bound)
-	}
-}
-
-func TestDefaultMarshaler_WriteRecord(t *testing.T) {
+func TestWriteRecord(t *testing.T) {
 	tests := []struct {
 		name         string
 		recordType   RecordType
@@ -259,10 +222,8 @@ func TestDefaultMarshaler_WriteRecord(t *testing.T) {
 					t.Errorf("record.Close() error = %v", err)
 				}
 			}()
-
-			marshaler := &defaultMarshaler{}
 			var buf bytes.Buffer
-			size, err := marshaler.writeRecord(&buf, record)
+			size, err := WriteRecord(&buf, record)
 
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -329,7 +290,7 @@ func (w *errWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestDefaultMarshaler_writeRecord_ErrorAtVersion(t *testing.T) {
+func TestWriteRecord_ErrorAtVersion(t *testing.T) {
 	record := createMarshalerTestRecord(Warcinfo, &WarcFields{
 		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-id>"},
 		&nameValue{Name: WarcDate, Value: "2024-01-01T12:00:00Z"},
@@ -341,10 +302,8 @@ func TestDefaultMarshaler_writeRecord_ErrorAtVersion(t *testing.T) {
 			t.Errorf("record.Close() error = %v", err)
 		}
 	}()
-
-	m := &defaultMarshaler{}
 	w := &errWriter{n: 0, err: fmt.Errorf("write version failed")}
-	_, err := m.writeRecord(w, record)
+	_, err := WriteRecord(w, record)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -353,7 +312,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtVersion(t *testing.T) {
 	}
 }
 
-func TestDefaultMarshaler_writeRecord_ErrorAtVersionCRLF(t *testing.T) {
+func TestWriteRecord_ErrorAtVersionCRLF(t *testing.T) {
 	record := createMarshalerTestRecord(Warcinfo, &WarcFields{
 		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-id>"},
 		&nameValue{Name: WarcDate, Value: "2024-01-01T12:00:00Z"},
@@ -365,11 +324,9 @@ func TestDefaultMarshaler_writeRecord_ErrorAtVersionCRLF(t *testing.T) {
 			t.Errorf("record.Close() error = %v", err)
 		}
 	}()
-
-	m := &defaultMarshaler{}
 	// Allow version string ("WARC/1.1" = 8 bytes) but fail on CRLF
 	w := &errWriter{n: 8, err: fmt.Errorf("write crlf failed")}
-	_, err := m.writeRecord(w, record)
+	_, err := WriteRecord(w, record)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -378,7 +335,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtVersionCRLF(t *testing.T) {
 	}
 }
 
-func TestDefaultMarshaler_writeRecord_ErrorAtHeaders(t *testing.T) {
+func TestWriteRecord_ErrorAtHeaders(t *testing.T) {
 	record := createMarshalerTestRecord(Warcinfo, &WarcFields{
 		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-id>"},
 		&nameValue{Name: WarcDate, Value: "2024-01-01T12:00:00Z"},
@@ -390,11 +347,9 @@ func TestDefaultMarshaler_writeRecord_ErrorAtHeaders(t *testing.T) {
 			t.Errorf("record.Close() error = %v", err)
 		}
 	}()
-
-	m := &defaultMarshaler{}
 	// Allow version + CRLF (10 bytes) but fail on headers
 	w := &errWriter{n: 10, err: fmt.Errorf("write headers failed")}
-	_, err := m.writeRecord(w, record)
+	_, err := WriteRecord(w, record)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -403,7 +358,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtHeaders(t *testing.T) {
 	}
 }
 
-func TestDefaultMarshaler_writeRecord_ErrorAtContent(t *testing.T) {
+func TestWriteRecord_ErrorAtContent(t *testing.T) {
 	record := createMarshalerTestRecord(Warcinfo, &WarcFields{
 		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-id>"},
 		&nameValue{Name: WarcDate, Value: "2024-01-01T12:00:00Z"},
@@ -418,8 +373,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtContent(t *testing.T) {
 
 	// Write the record to measure total size
 	var countBuf bytes.Buffer
-	m := &defaultMarshaler{}
-	totalSize, err := m.writeRecord(&countBuf, record)
+	totalSize, err := WriteRecord(&countBuf, record)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -439,7 +393,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtContent(t *testing.T) {
 
 	// Allow all bytes except content(4) + end marker(4) = 8 bytes
 	w := &errWriter{n: int(totalSize) - 8, err: fmt.Errorf("write content failed")}
-	_, err = m.writeRecord(w, record2)
+	_, err = WriteRecord(w, record2)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -448,7 +402,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtContent(t *testing.T) {
 	}
 }
 
-func TestDefaultMarshaler_writeRecord_ErrorAtEndMarker(t *testing.T) {
+func TestWriteRecord_ErrorAtEndMarker(t *testing.T) {
 	record := createMarshalerTestRecord(Warcinfo, &WarcFields{
 		&nameValue{Name: WarcRecordID, Value: "<urn:uuid:test-id>"},
 		&nameValue{Name: WarcDate, Value: "2024-01-01T12:00:00Z"},
@@ -463,8 +417,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtEndMarker(t *testing.T) {
 
 	// Write the record successfully to determine total size minus the end marker
 	var countBuf bytes.Buffer
-	m := &defaultMarshaler{}
-	totalSize, err := m.writeRecord(&countBuf, record)
+	totalSize, err := WriteRecord(&countBuf, record)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -484,7 +437,7 @@ func TestDefaultMarshaler_writeRecord_ErrorAtEndMarker(t *testing.T) {
 
 	// Allow all bytes except the last 4 (end marker \r\n\r\n)
 	w := &errWriter{n: int(totalSize) - 4, err: fmt.Errorf("write end marker failed")}
-	_, err = m.writeRecord(w, record2)
+	_, err = WriteRecord(w, record2)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -508,8 +461,8 @@ func Test_writeRecord_RawBytesError(t *testing.T) {
 		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -527,9 +480,8 @@ func Test_writeRecord_RawBytesError(t *testing.T) {
 	_, _ = io.ReadAll(r)
 
 	// Now marshal should fail because RawBytes() returns errContentReAccessed
-	m := &defaultMarshaler{}
 	var buf bytes.Buffer
-	_, err = m.writeRecord(&buf, rec)
+	_, err = WriteRecord(&buf, rec)
 	if err == nil {
 		t.Errorf("err: expected an error")
 	}
@@ -555,9 +507,8 @@ func TestMarshalHTTPPartialWrites(t *testing.T) {
 	const head = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
 	const raw = head + "hello"
 	rec := captureHTTP(t, Response, raw)
-	m := NewMarshaler()
 	var full bytes.Buffer
-	if _, _, err := m.Marshal(&full, rec, 0); err != nil {
+	if _, err := WriteRecord(&full, rec); err != nil {
 		t.Fatal(err)
 	}
 	start := bytes.Index(full.Bytes(), []byte(raw))
@@ -567,7 +518,7 @@ func TestMarshalHTTPPartialWrites(t *testing.T) {
 	for _, limit := range []int{start + 2, start + len(head) + 2} {
 		for _, writeErr := range []error{nil, io.ErrClosedPipe} {
 			w := &prefixWriter{limit: limit, err: writeErr}
-			_, n, err := m.Marshal(w, rec, 0)
+			n, err := WriteRecord(w, rec)
 			want := writeErr
 			if want == nil {
 				want = io.ErrShortWrite

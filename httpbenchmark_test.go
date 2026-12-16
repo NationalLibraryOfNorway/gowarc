@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nationallibraryofnorway/gowarc/v5/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
 )
 
 func BenchmarkChunkedDigest(b *testing.B) {
@@ -56,7 +56,7 @@ func BenchmarkStreamedChunkedNext(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(size))
 			for b.Loop() {
-				r, err := NewWarcFileReaderFromStream(strings.NewReader(wire), 0, WithDefaultDigestAlgorithm("sha1"))
+				r, err := NewReader(strings.NewReader(wire), ReaderConfig{}, WithDefaultDigestAlgorithm("sha1"))
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -1344,11 +1344,11 @@ func Test_warcRecord_Merge_StreamedDonor(t *testing.T) {
 		"Content-Length: 19\nConnection: close\nContent-Type: text/plain\n\nThis is the content" +
 		"\r\n\r\n"
 	nonSeekableReader := io.NopCloser(strings.NewReader(rawWARC))
-	u := NewUnmarshaler(
+	u := testDecoder(
 		WithSpecViolationPolicy(ErrIgnore),
 		WithSyntaxErrorPolicy(ErrIgnore),
 	)
-	referencedRecord, _, _, err := u.Unmarshal(bufio.NewReader(nonSeekableReader))
+	referencedRecord, _, _, err := u.read(bufio.NewReader(nonSeekableReader))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

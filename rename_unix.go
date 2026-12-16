@@ -11,14 +11,23 @@ import (
 	"path/filepath"
 )
 
-func rename(from, to string) error {
-	if err := os.Rename(from, to); err != nil {
-		return err
+// Link creates the final name atomically without replacing an existing file.
+func linkExclusive(from, to string) (bool, error) {
+	if err := os.Link(from, to); err != nil {
+		return false, err
 	}
+	return true, os.Remove(from)
+}
 
+// publish reports whether the final name is visible even if cleanup or sync fails.
+func publish(from, to string) (bool, error) {
+	published, moveErr := moveExclusive(from, to)
+	if !published {
+		return false, moveErr
+	}
 	dir, err := os.Open(filepath.Dir(to))
 	if err != nil {
-		return err
+		return true, errors.Join(moveErr, err)
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return true, errors.Join(moveErr, dir.Sync(), dir.Close())
 }

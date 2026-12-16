@@ -9,17 +9,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func rename(from, to string) error {
+func publish(from, to string) (bool, error) {
 	source, err := movePath(from)
 	if err != nil {
-		return err
+		return false, err
 	}
 	destination, err := movePath(to)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Windows rejects Sync on a directory handle opened by os.Open.
-	return windows.MoveFileEx(source, destination, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	err = windows.MoveFileEx(source, destination, windows.MOVEFILE_WRITE_THROUGH)
+	return err == nil, err
 }
 
 func movePath(name string) (*uint16, error) {

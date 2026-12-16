@@ -1,4 +1,4 @@
-module github.com/nationallibraryofnorway/gowarc/v5
+module github.com/nationallibraryofnorway/gowarc/v6
 
 go 1.27.0
 

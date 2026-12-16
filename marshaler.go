@@ -16,82 +16,47 @@
 
 package gowarc
 
-import (
-	"fmt"
-	"io"
-)
+import "io"
 
-// Marshaler is the interface that wraps the Marshal function.
-//
-// Marshal converts a WARC record to its serialized form and returns the size of the marshalled record or any error encountered.
-//
-// Depending on implementation, Marshal might return a WarcRecord which is the continuation of the record being written.
-// See the description of record segmentation at https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1/#record-segmentation
-type Marshaler interface {
-	Marshal(w io.Writer, record WarcRecord, maxSize int64) (WarcRecord, int64, error)
+// WriteRecord serializes one complete uncompressed WARC record. The caller
+// owns both arguments. The count includes framing, even on partial writes.
+func WriteRecord(w io.Writer, record WarcRecord) (int64, error) {
+	if err := writable(record); err != nil {
+		return 0, err
+	}
+	out := countedWriter{dst: w}
+	err := serialize(&out, record, record.WarcHeader())
+	return out.offset, err
 }
 
-type defaultMarshaler struct {
+func writable(r WarcRecord) error {
+	if rec, ok := r.(*warcRecord); ok && rec.incomplete != nil {
+		return rec.incomplete
+	}
+	if r == nil || r.Block() == nil {
+		return ErrBlockUnavailable
+	}
+	return nil
 }
 
-func NewMarshaler() Marshaler {
-	return &defaultMarshaler{}
-}
-
-func (m *defaultMarshaler) Marshal(w io.Writer, record WarcRecord, maxSize int64) (WarcRecord, int64, error) {
-	// TODO: Handle segmentation
-	size, err := m.writeRecord(w, record)
-	return nil, size, err
-}
-
-func (m *defaultMarshaler) writeRecord(w io.Writer, record WarcRecord) (int64, error) {
-	block := record.Block()
-	if block == nil {
-		return 0, ErrBlockUnavailable
+func serialize(w io.Writer, record WarcRecord, header *WarcFields) error {
+	if _, err := io.WriteString(w, record.Version().String()); err != nil {
+		return err
 	}
-	var bytesWritten int64
-
-	// Write WARC record version
-	n, err := io.WriteString(w, fmt.Sprint(record.Version()))
-	bytesWritten += int64(n)
-	if err != nil {
-		return bytesWritten, err
+	if _, err := w.Write(crlf); err != nil {
+		return err
 	}
-	n, err = w.Write(crlf)
-	bytesWritten += int64(n)
-	if err != nil {
-		return bytesWritten, err
+	if _, err := header.Write(w); err != nil {
+		return err
 	}
-
-	// Write WARC header
-	k, err := record.WarcHeader().Write(w)
-	bytesWritten += k
-	if err != nil {
-		return bytesWritten, err
+	if _, err := w.Write(crlf); err != nil {
+		return err
 	}
-
-	// Write separator
-	n, err = w.Write(crlf)
-	bytesWritten += int64(n)
-	if err != nil {
-		return bytesWritten, err
+	if _, err := writeBlockContent(w, record.Block()); err != nil {
+		return err
 	}
-
-	// Write WARC content
-	k, err = writeBlockContent(w, block)
-	bytesWritten += k
-	if err != nil {
-		return bytesWritten, err
-	}
-
-	// Write end of record separator
-	n, err = w.Write(crlfcrlf)
-	bytesWritten += int64(n)
-	if err != nil {
-		return bytesWritten, err
-	}
-
-	return bytesWritten, err
+	_, err := w.Write(crlfcrlf)
+	return err
 }
 
 func writeBlockContent(w io.Writer, block Block) (int64, error) {
