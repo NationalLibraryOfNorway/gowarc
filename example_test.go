@@ -23,7 +23,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v5"
+	"github.com/nationallibraryofnorway/gowarc/v6"
 	"github.com/nationallibraryofnorway/whatwg-url/url"
 )
 

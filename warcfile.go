@@ -32,9 +32,9 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzip"
-	"github.com/nationallibraryofnorway/gowarc/v5/internal"
-	"github.com/nationallibraryofnorway/gowarc/v5/internal/countingreader"
-	"github.com/nationallibraryofnorway/gowarc/v5/internal/timestamp"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v6/internal/timestamp"
 )
 
 // WarcFileNameGenerator is the interface that wraps the NewWarcfileName function.

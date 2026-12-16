@@ -1,5 +1,5 @@
 [![Tests](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml/badge.svg?event=push)](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v5.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v6.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6)
 
 [Releases](https://github.com/nationallibraryofnorway/gowarc/releases) · [Apache-2.0 license](LICENSE)
 
@@ -7,9 +7,9 @@
 
 A library for creating, parsing and evaluating WARC-files, written in go.
 
-## Migrating to v5
+## Migrating to v6
 
-Change imports to `github.com/nationallibraryofnorway/gowarc/v5`.
+Change imports to `github.com/nationallibraryofnorway/gowarc/v6`.
 
 ### Reading gzip archives
 
@@ -179,7 +179,7 @@ original value, including when a warning is returned.
 ### Installation
 
 ```
-$ go get github.com/nationallibraryofnorway/gowarc/v5
+$ go get github.com/nationallibraryofnorway/gowarc/v6
 ```
 
 ### Create a new WARC record
@@ -191,7 +191,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/nationallibraryofnorway/gowarc/v5"
+	"github.com/nationallibraryofnorway/gowarc/v6"
 )
 
 func main() {
@@ -216,7 +216,7 @@ func main() {
 
 ### godoc
 
-For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v5
+For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6
 
 
 ## Command line tools
