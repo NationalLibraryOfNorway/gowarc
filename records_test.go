@@ -331,22 +331,22 @@ func TestWarcFileReader_Records_SizeCoversFullRecord(t *testing.T) {
 		Pattern:   "%{prefix}s%{ts}s.warc",
 		Extension: "warc",
 	}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
-	res := w.Write(createTestRecord(), createTestRecord())
+	a, b := createTestRecord(), createTestRecord()
+	defer checkClose(t, a)
+	defer checkClose(t, b)
+	res, err := w.WriteBatch(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, want := len(res), 2; got != want {
 		t.Fatalf("len(res) = %v, want %v", got, want)
 	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
-	}
-	if err := res[1].Err; err != nil {
-		t.Fatalf("res[1].Err error = %v", err)
-	}
+
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
 	}

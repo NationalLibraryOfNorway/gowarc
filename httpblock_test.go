@@ -67,7 +67,7 @@ func TestHTTPTransferFramingDigests(t *testing.T) {
 			}
 			check(rec)
 			var wire bytes.Buffer
-			if _, _, err := NewMarshaler().Marshal(&wire, rec, 0); err != nil {
+			if _, err := WriteRecord(&wire, rec); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.HasSuffix(wire.Bytes(), []byte(raw+"\r\n\r\n")) {

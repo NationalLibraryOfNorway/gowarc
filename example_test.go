@@ -101,26 +101,31 @@ func ExampleNewReader() {
 	//   2: block: wrong digest: expected sha1:af4d582b4ffc017d07a947d841e392a821f754f3, computed: sha1:7d4d4378bce276829d44206383e0c44bd9c8decb
 }
 
-func ExampleNewWarcFileWriter() {
-	nameGenerator := &gowarc.PatternNameGenerator{Directory: "directory-name"}
-
-	w := gowarc.NewWarcFileWriter(gowarc.WithFileNameGenerator(nameGenerator))
-	defer func() {
-		_ = w.Close()
-	}()
-
-	builder := gowarc.NewRecordBuilder(gowarc.Response, gowarc.WithStrictValidation())
-	_, err := builder.WriteString("HTTP/1.1 200 OK\r\nDate: Tue, 19 Sep 2016 17:18:40 GMT\r\nContent-Length: 19 ....")
+func ExampleNewFileWriter() {
+	w, err := gowarc.NewFileWriter(gowarc.WithFileNameGenerator(&gowarc.PatternNameGenerator{Directory: "directory-name"}))
 	if err != nil {
 		panic(err)
 	}
-	builder.AddWarcHeader(gowarc.WarcRecordID, "<urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>")
-	builder.AddWarcHeader(gowarc.WarcDate, "2006-01-02T15:04:05Z")
-	builder.AddWarcHeader(gowarc.ContentType, "application/http;msgtype=response")
-
-	if wr, _, err := builder.Build(); err == nil {
-		w.Write(wr)
+	defer func() {
+		if err := w.Close(); err != nil {
+			panic(err)
+		}
+	}()
+	b := gowarc.NewRecordBuilder(gowarc.Resource)
+	b.AddWarcHeader(gowarc.WarcTargetURI, "https://example.org/")
+	if _, err := b.WriteString("hello"); err != nil {
+		panic(errors.Join(err, b.Close()))
 	}
+	r, _, err := b.Build()
+	if err != nil {
+		panic(err)
+	}
+	defer mustClose(r)
+	result, err := w.Write(r)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(result.FileName, result.Position.Offset, result.Position.Size)
 }
 
 func ExampleOpen() {

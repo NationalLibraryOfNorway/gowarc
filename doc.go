@@ -29,7 +29,10 @@ For more details, visit the WARC specification: https://iipc.github.io/warc-spec
 The [WarcRecordBuilder], initialized via [NewRecordBuilder], is the primary tool for creating WARC records.
 By default, the WarcRecordBuilder generates a record id and calculates the 'Content-Length' and 'WARC-Block-Digest'.
 
-Use [WarcFileWriter], initialized with [NewWarcFileWriter], to write WARC files.
+Use [WriteRecord] for a single uncompressed record or [NewWriter] for a
+plain or record-aligned gzip stream. [NewFileWriter] manages file creation
+and rotation. [NewWriterPool] distributes requests across independent files.
+Callers retain ownership of each record and must close it after use.
 
 # WARC record parsing
 

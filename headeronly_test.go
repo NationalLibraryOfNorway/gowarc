@@ -234,7 +234,7 @@ func TestWithHeaderOnlyBlockUnavailable(t *testing.T) {
 		t.Fatalf("got reference %v, error %v", ref, err)
 	}
 	var out bytes.Buffer
-	if _, size, err := NewMarshaler().Marshal(&out, record, 0); !errors.Is(err, ErrBlockUnavailable) || size != 0 || out.Len() != 0 {
+	if size, err := WriteRecord(&out, record); !errors.Is(err, ErrBlockUnavailable) || size != 0 || out.Len() != 0 {
 		t.Errorf("marshal wrote %d bytes and returned %v", size, err)
 	}
 	if _, err := record.ValidateDigest(); !errors.Is(err, ErrBlockUnavailable) {

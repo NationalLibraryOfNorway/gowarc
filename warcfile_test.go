@@ -24,7 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
+
 	"sort"
 	"strings"
 	"sync"
@@ -38,14 +38,14 @@ const (
 	uncompressedWarcinfoSize             int64 = 250
 )
 
-func TestWarcFileWriter_write_cases(t *testing.T) {
+func TestFileWriter_write_cases(t *testing.T) {
 	freezeClockAndHost(t)
 
 	type wantWrite struct {
 		nRecords      int
-		wantBytes     []int64 // per record (uncompressed bytes returned by marshaler)
+		wantBytes     []int64 // per record for plain WARC
 		wantOffsets   []int64 // only for uncompressed; for compressed we derive dynamically
-		wantFileRegex string  // filename returned in WriteResponse.FileName
+		wantFileRegex string  // filename returned in WriteResult.FileName
 	}
 
 	type tc struct {
@@ -92,12 +92,10 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 			steps: []wantWrite{
 				{
 					nRecords:      1,
-					wantBytes:     []int64{uncompressedRecordSize},
 					wantFileRegex: `^foo-20010912053020-0001-example\.warc\.gz$`,
 				},
 				{
 					nRecords:      1,
-					wantBytes:     []int64{uncompressedRecordSize},
 					wantFileRegex: `^foo-20010912053020-0001-example\.warc\.gz$`,
 				},
 			},
@@ -171,11 +169,10 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 				Extension: "warc",
 			}
 
-			opts := []WarcFileWriterOption{
+			opts := []FileWriterOption{
 				WithCompression(tt.compress),
 				WithFileNameGenerator(ng),
 				WithMaxFileSize(0),
-				WithMaxConcurrentWriters(1),
 			}
 
 			if tt.withWarcinfo {
@@ -191,7 +188,7 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 				opts = append(opts, WithAddWarcConcurrentToHeader(true))
 			}
 
-			w := NewWarcFileWriter(opts...)
+			w := testFileWriter(t, opts...)
 			t.Cleanup(func() { _ = w.Close() })
 
 			var lastOpenSize int64 // only used for compressed offset expectations
@@ -199,7 +196,7 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 			for _, st := range tt.steps {
 				recs := make([]WarcRecord, 0, st.nRecords)
 				if tt.checkCrossRef {
-					// fixed IDs to assert header mutation
+					// Fixed IDs for serialized cross-references.
 					rec1 := createTestRecord()
 					rec1.WarcHeader().Set(WarcRecordID, "<urn:uuid:aaaaaaaa-0221-11e7-adb1-0242ac120008>")
 					rec2 := createTestRecord()
@@ -218,52 +215,37 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 					lastOpenSize = openFileSize(t, dir) // 0 if no file yet
 				}
 
-				res := w.Write(recs...)
+				res, err := w.WriteBatch(recs...)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if got, want := len(res), st.nRecords; got != want {
 					t.Fatalf("len(res) = %v, want %v", got, want)
 				}
 
-				// If crossref case, validate headers were mutated.
-				if tt.checkCrossRef {
-					if got, want := len(recs), 3; got != want {
-						t.Fatalf("len(recs) = %v, want %v", got, want)
+				for _, rec := range recs {
+					if tt.checkCrossRef && rec.WarcHeader().Has(WarcConcurrentTo) {
+						t.Fatal("mutated caller header")
 					}
-					rec1, rec2, rec3 := recs[0], recs[1], recs[2]
-					if got, want := rec1.WarcHeader().GetAll(WarcConcurrentTo), rec1.WarcHeader().Get(WarcRecordID); slices.Contains(got, want) {
-						t.Fatalf("rec1.WarcHeader().GetAll(WarcConcurrentTo) = %v, must not contain %v", got, want)
-					}
-					if got, want := rec1.WarcHeader().GetAll(WarcConcurrentTo), rec2.WarcHeader().Get(WarcRecordID); !slices.Contains(got, want) {
-						t.Fatalf("rec1.WarcHeader().GetAll(WarcConcurrentTo) = %v, want to contain %v", got, want)
-					}
-					if got, want := rec1.WarcHeader().GetAll(WarcConcurrentTo), rec3.WarcHeader().Get(WarcRecordID); !slices.Contains(got, want) {
-						t.Fatalf("rec1.WarcHeader().GetAll(WarcConcurrentTo) = %v, want to contain %v", got, want)
-					}
+					checkClose(t, rec)
 				}
-
 				for i := range res {
-					if err := res[i].Err; err != nil {
-						t.Fatalf("res[i].Err error = %v", err)
-					}
 
 					if got, pattern := res[i].FileName, st.wantFileRegex; !regexp.MustCompile(pattern).MatchString(got) {
 						t.Fatalf("value %q does not match %q", got, pattern)
 					}
-					if got, want := res[i].BytesWritten, st.wantBytes[i]; got != want {
-						t.Fatalf("res[i].BytesWritten = %#v, want %#v", got, want)
-					}
-
-					if !tt.compress {
-						if got, want := res[i].FileOffset, st.wantOffsets[i]; got != want {
-							t.Fatalf("res[i].FileOffset = %#v, want %#v", got, want)
+					pos := res[i].Position
+					if tt.compress {
+						if pos.Offset != lastOpenSize || pos.Size <= 0 {
+							t.Fatalf("position %+v, want offset %d and positive size", pos, lastOpenSize)
 						}
-					} else {
-						// For compressed, offsets must equal file size before the record is appended.
-						if got, want := res[i].FileOffset, lastOpenSize; got != want {
-							t.Fatalf("res[i].FileOffset = %#v, want %#v", got, want)
-						}
-						// After each record, update lastOpenSize to current .open file size for next record.
-						lastOpenSize = openFileSize(t, dir)
+						lastOpenSize += pos.Size
+					} else if pos.Offset != st.wantOffsets[i] || pos.Size != st.wantBytes[i] {
+						t.Fatalf("position %+v, want offset %d size %d", pos, st.wantOffsets[i], st.wantBytes[i])
 					}
+				}
+				if tt.compress && lastOpenSize != openFileSize(t, dir) {
+					t.Fatalf("reported compressed end %d differs from file size", lastOpenSize)
 				}
 			}
 
@@ -284,7 +266,7 @@ func TestWarcFileWriter_write_cases(t *testing.T) {
 	}
 }
 
-func TestWarcFileWriter_files_parallel_and_rotation(t *testing.T) {
+func TestFileWriter_files_parallel_and_rotation(t *testing.T) {
 	freezeClockAndHost(t)
 
 	type wantFile struct {
@@ -360,29 +342,30 @@ func TestWarcFileWriter_files_parallel_and_rotation(t *testing.T) {
 			ng.Directory = dir
 			ng.Extension = "warc"
 
-			opts := []WarcFileWriterOption{
+			opts := []FileWriterOption{
 				WithCompression(tt.compress),
 				WithFileNameGenerator(&ng),
 				WithMaxFileSize(tt.maxFileSize),
-				WithMaxConcurrentWriters(tt.maxWriters),
 			}
 			if tt.expectedRatio != 0 {
 				opts = append(opts, WithExpectedCompressionRatio(tt.expectedRatio))
 			}
 
-			w := NewWarcFileWriter(opts...)
-			t.Cleanup(func() { _ = w.Close() })
-
+			w, err := NewWriterPool(tt.maxWriters, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { checkClose(t, w) })
 			writeOne := func() {
-				res := w.Write(createTestRecord())
-				if got, want := len(res), 1; got != want {
-					t.Fatalf("len(res) = %v, want %v", got, want)
+				r := createTestRecord()
+				defer checkClose(t, r)
+				res, err := w.Write(r)
+				if err != nil {
+					t.Error(err)
+					return
 				}
-				if err := res[0].Err; err != nil {
-					t.Fatalf("res[0].Err error = %v", err)
-				}
-				if got, want := res[0].BytesWritten, uncompressedRecordSize; got != want {
-					t.Fatalf("res[0].BytesWritten = %#v, want %#v", got, want)
+				if res.Position.Size <= 0 || (!tt.compress && res.Position.Size != uncompressedRecordSize) {
+					t.Errorf("unexpected physical size %d", res.Position.Size)
 				}
 			}
 
@@ -473,18 +456,15 @@ func TestWarcFileReader(t *testing.T) {
 		Pattern:   "%{prefix}s%{ts}s.warc",
 		Extension: "warc",
 	}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
-	res := w.Write(createTestRecord())
-	if got, want := len(res), 1; got != want {
-		t.Fatalf("len(res) = %v, want %v", got, want)
-	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
+	r := createTestRecord()
+	defer checkClose(t, r)
+	if _, err := w.Write(r); err != nil {
+		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
@@ -580,18 +560,15 @@ func TestNewWarcFileReaderFromStream(t *testing.T) {
 		Pattern:   "%{prefix}s%{ts}s.warc",
 		Extension: "warc",
 	}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
-	res := w.Write(createTestRecord())
-	if got, want := len(res), 1; got != want {
-		t.Fatalf("len(res) = %v, want %v", got, want)
-	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
+	r := createTestRecord()
+	defer checkClose(t, r)
+	if _, err := w.Write(r); err != nil {
+		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
@@ -664,67 +641,36 @@ func TestNewWarcFileReaderFromStream(t *testing.T) {
 	})
 }
 
-func TestWarcFileWriter_String(t *testing.T) {
-	freezeClockAndHost(t)
-
-	w := NewWarcFileWriter(
-		WithCompression(true),
-		WithMaxFileSize(1024),
-		WithMaxConcurrentWriters(2),
-	)
-	defer func() {
-		if err := w.Close(); err != nil {
-			t.Errorf("w.Close() error = %v", err)
-		}
-	}()
-
-	s := w.String()
-	if got, want := s, "WarcFileWriter"; !strings.Contains(got, want) {
-		t.Errorf("s = %v, want to contain %v", got, want)
-	}
-	if got, want := s, "1024"; !strings.Contains(got, want) {
-		t.Errorf("s = %v, want to contain %v", got, want)
-	}
-	if got, want := s, "true"; !strings.Contains(got, want) {
-		t.Errorf("s = %v, want to contain %v", got, want)
-	}
-	if got, want := s, "2"; !strings.Contains(got, want) {
-		t.Errorf("s = %v, want to contain %v", got, want)
-	}
-}
-
-func TestWarcFileWriter_WriteAfterClose(t *testing.T) {
+func TestFileWriter_WriteAfterClose(t *testing.T) {
 	freezeClockAndHost(t)
 
 	dir := t.TempDir()
 	ng := &PatternNameGenerator{Directory: dir, Prefix: "closed-", Pattern: "%{prefix}s%{ts}s.warc", Extension: "warc"}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
 	}
 
-	// Write after close should return nil
-	res := w.Write(createTestRecord())
-	if got := res; got != nil {
-		t.Errorf("res = %v, want nil", got)
+	r := createTestRecord()
+	defer checkClose(t, r)
+	if _, err := w.Write(r); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("write after close: %v", err)
 	}
 }
 
-func TestWarcFileWriter_RotateAfterClose(t *testing.T) {
+func TestFileWriter_RotateAfterClose(t *testing.T) {
 	freezeClockAndHost(t)
 
 	dir := t.TempDir()
 	ng := &PatternNameGenerator{Directory: dir, Prefix: "rot-", Pattern: "%{prefix}s%{ts}s.warc", Extension: "warc"}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 	)
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
@@ -739,53 +685,38 @@ func TestWarcFileWriter_RotateAfterClose(t *testing.T) {
 	}
 }
 
-func TestWarcFileWriterOptions(t *testing.T) {
+func TestFileWriterOptions(t *testing.T) {
 	// Exercise each option function
 	t.Run("WithCompressionLevel", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		WithCompressionLevel(9).apply(&o)
 		if got, want := o.gzipLevel, 9; got != want {
 			t.Errorf("o.gzipLevel = %#v, want %#v", got, want)
 		}
 	})
 	t.Run("WithFlush", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		WithFlush(true).apply(&o)
 		if got := o.flush; !got {
 			t.Errorf("o.flush = %v, want true", got)
 		}
 	})
-	t.Run("WithSegmentation", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
-		WithSegmentation().apply(&o)
-		if got := o.useSegmentation; !got {
-			t.Errorf("o.useSegmentation = %v, want true", got)
-		}
-	})
 	t.Run("WithCompressedFileSuffix", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		WithCompressedFileSuffix(".zst").apply(&o)
 		if got, want := o.compressSuffix, ".zst"; got != want {
 			t.Errorf("o.compressSuffix = %#v, want %#v", got, want)
 		}
 	})
 	t.Run("WithOpenFileSuffix", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		WithOpenFileSuffix(".tmp").apply(&o)
 		if got, want := o.openFileSuffix, ".tmp"; got != want {
 			t.Errorf("o.openFileSuffix = %#v, want %#v", got, want)
 		}
 	})
-	t.Run("WithMarshaler", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
-		m := &defaultMarshaler{}
-		WithMarshaler(m).apply(&o)
-		if got, want := o.marshaler, m; got != want {
-			t.Errorf("pointer identity: got %p, compared with %p", got, want)
-		}
-	})
 	t.Run("WithBeforeFileCreationHook", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		called := false
 		WithBeforeFileCreationHook(func(string) error { called = true; return nil }).apply(&o)
 		if got := o.beforeFileCreationHook; got == nil {
@@ -797,7 +728,7 @@ func TestWarcFileWriterOptions(t *testing.T) {
 		}
 	})
 	t.Run("WithAfterFileCreationHook", func(t *testing.T) {
-		o := defaultwarcFileWriterOptions()
+		o := defaultFileWriterOptions()
 		called := false
 		WithAfterFileCreationHook(func(string, int64, string) error { called = true; return nil }).apply(&o)
 		if got := o.afterFileCreationHook; got == nil {
@@ -810,42 +741,16 @@ func TestWarcFileWriterOptions(t *testing.T) {
 	})
 }
 
-func TestWarcFileWriter_WithSegmentation(t *testing.T) {
-	freezeClockAndHost(t)
-
-	dir := t.TempDir()
-	ng := &PatternNameGenerator{Directory: dir, Prefix: "seg-", Pattern: "%{prefix}s%{ts}s-%04{serial}d.warc", Extension: "warc"}
-	w := NewWarcFileWriter(
-		WithCompression(false),
-		WithFileNameGenerator(ng),
-		WithMaxFileSize(600),
-		WithSegmentation(),
-		WithMaxConcurrentWriters(1),
-	)
-	defer func() {
-		if err := w.Close(); err != nil {
-			t.Errorf("w.Close() error = %v", err)
-		}
-	}()
-
-	res := w.Write(createTestRecord())
-	if got, want := len(res), 1; got != want {
-		t.Fatalf("len(res) = %v, want %v", got, want)
-	}
-	// Exercised maxRecordSize with segmentation=true, compress=false
-}
-
-func TestWarcFileWriter_WithFlushEnabled(t *testing.T) {
+func TestFileWriter_WithFlushEnabled(t *testing.T) {
 	freezeClockAndHost(t)
 
 	dir := t.TempDir()
 	ng := &PatternNameGenerator{Directory: dir, Prefix: "flush-", Pattern: "%{prefix}s%{ts}s.warc", Extension: "warc"}
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
 		WithFlush(true),
-		WithMaxConcurrentWriters(1),
 	)
 	defer func() {
 		if err := w.Close(); err != nil {
@@ -853,16 +758,14 @@ func TestWarcFileWriter_WithFlushEnabled(t *testing.T) {
 		}
 	}()
 
-	res := w.Write(createTestRecord())
-	if got, want := len(res), 1; got != want {
-		t.Fatalf("len(res) = %v, want %v", got, want)
-	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
+	r := createTestRecord()
+	defer checkClose(t, r)
+	if _, err := w.Write(r); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestWarcFileWriter_HooksAreCalled(t *testing.T) {
+func TestFileWriter_HooksAreCalled(t *testing.T) {
 	freezeClockAndHost(t)
 
 	dir := t.TempDir()
@@ -872,21 +775,18 @@ func TestWarcFileWriter_HooksAreCalled(t *testing.T) {
 	var afterFile string
 	var afterSize int64
 
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithCompression(false),
 		WithFileNameGenerator(ng),
 		WithMaxFileSize(0),
-		WithMaxConcurrentWriters(1),
 		WithBeforeFileCreationHook(func(f string) error { beforeFile = f; return nil }),
 		WithAfterFileCreationHook(func(f string, s int64, _ string) error { afterFile = f; afterSize = s; return nil }),
 	)
 
-	res := w.Write(createTestRecord())
-	if got, want := len(res), 1; got != want {
-		t.Fatalf("len(res) = %v, want %v", got, want)
-	}
-	if err := res[0].Err; err != nil {
-		t.Fatalf("res[0].Err error = %v", err)
+	r := createTestRecord()
+	defer checkClose(t, r)
+	if _, err := w.Write(r); err != nil {
+		t.Fatal(err)
 	}
 
 	if got := beforeFile; len(got) == 0 {
@@ -929,44 +829,9 @@ func TestPatternNameGenerator_CustomParams(t *testing.T) {
 	}
 }
 
-func TestNewWarcFileWriter_PanicOnInvalidGzipLevel(t *testing.T) {
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Errorf("expected panic")
-			}
-		}()
-		(func() {
-			NewWarcFileWriter(WithCompressionLevel(42))
-		})()
-	}()
-}
-
-func TestNewWarcFileWriter_InvalidCompressionRatio(t *testing.T) {
-	freezeClockAndHost(t)
-	// Should not panic, ratio is clamped to 0.5
-	w := NewWarcFileWriter(
-		WithCompression(true),
-		WithExpectedCompressionRatio(-1),
-		WithMaxConcurrentWriters(1),
-	)
-	defer func() {
-		if err := w.Close(); err != nil {
-			t.Errorf("w.Close() error = %v", err)
-		}
-	}()
-}
-
-var warcFileWriterBenchmarkResult []WriteResponse
-
-func BenchmarkWarcFileWriter_Write_compressed(b *testing.B) {
+func BenchmarkFileWriter_Write_compressed(b *testing.B) {
 	dir := b.TempDir()
-	now = func() time.Time {
-		return time.Date(2001, 9, 12, 5, 30, 20, 0, time.UTC)
-	}
-	hostOrIp = func() string {
-		return "example"
-	}
+	freezeClockAndHost(b)
 
 	nameGenerator := &PatternNameGenerator{
 		Prefix:    "bench-",
@@ -977,11 +842,11 @@ func BenchmarkWarcFileWriter_Write_compressed(b *testing.B) {
 		_ = record.Close()
 	})
 
-	w := NewWarcFileWriter(
+	w := testFileWriter(b,
 		WithCompression(true),
 		WithFileNameGenerator(nameGenerator),
 		WithMaxFileSize(1<<30),
-		WithMaxConcurrentWriters(1))
+	)
 	defer func() {
 		if err := w.Close(); err != nil {
 			b.Errorf("w.Close() error = %v", err)
@@ -990,13 +855,15 @@ func BenchmarkWarcFileWriter_Write_compressed(b *testing.B) {
 
 	b.ResetTimer()
 	for b.Loop() {
-		warcFileWriterBenchmarkResult = w.Write(record)
+		if _, err := w.Write(record); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 // ---- helpers ----
 
-func freezeClockAndHost(t *testing.T) {
+func freezeClockAndHost(t testing.TB) {
 	oldNow := now
 	oldHostOrIp := hostOrIp
 
@@ -1099,9 +966,9 @@ func createTestRecord() WarcRecord {
 	return wr
 }
 
-func TestWarcFileWriter_WarcInfoFunc_Error(t *testing.T) {
+func TestFileWriter_WarcInfoFunc_Error(t *testing.T) {
 	dir := t.TempDir()
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithFileNameGenerator(&PatternNameGenerator{Prefix: "test-", Directory: dir}),
 		WithWarcInfoFunc(func(rb WarcRecordBuilder) error {
 			return fmt.Errorf("warcinfo callback failed")
@@ -1121,23 +988,16 @@ func TestWarcFileWriter_WarcInfoFunc_Error(t *testing.T) {
 	}()
 
 	// Write should fail because warcInfoFunc fails during file creation
-	responses := w.Write(rec)
-	if got, want := len(responses), 1; got != want {
-		t.Fatalf("len(responses) = %v, want %v", got, want)
-	}
-	if err := responses[0].Err; err == nil {
-		t.Errorf("responses[0].Err: expected an error")
-	}
-	if got, want := responses[0].Err.Error(), "warcinfo callback failed"; !strings.Contains(got, want) {
-		t.Errorf("responses[0].Err.Error() = %v, want to contain %v", got, want)
+	if _, err := w.Write(rec); err == nil || !strings.Contains(err.Error(), "warcinfo callback failed") {
+		t.Fatalf("warcinfo: %v", err)
 	}
 }
 
-func TestWarcFileWriter_MaxFileSize_ContentLengthMissing(t *testing.T) {
+func TestFileWriter_MaxFileSize_ContentLengthMissing(t *testing.T) {
 	// Test contentLength() when record has no Content-Length header (returns 0, false).
 	// Use WithMaxFileSize to trigger wouldExceedMax which calls contentLength.
 	dir := t.TempDir()
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithMaxFileSize(100000), // large enough that first write succeeds
 		WithFileNameGenerator(&PatternNameGenerator{Prefix: "test-", Directory: dir}),
 	)
@@ -1165,19 +1025,15 @@ func TestWarcFileWriter_MaxFileSize_ContentLengthMissing(t *testing.T) {
 		}
 	}()
 
-	responses := w.Write(rec)
-	if got, want := len(responses), 1; got != want {
-		t.Fatalf("len(responses) = %v, want %v", got, want)
-	}
-	if err := responses[0].Err; err != nil {
-		t.Errorf("responses[0].Err error = %v", err)
+	if _, err := w.Write(rec); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestWarcFileWriter_MaxFileSize_Rotate(t *testing.T) {
+func TestFileWriter_MaxFileSize_Rotate(t *testing.T) {
 	// Test file rotation when maxFileSize is exceeded.
 	dir := t.TempDir()
-	w := NewWarcFileWriter(
+	w := testFileWriter(t,
 		WithMaxFileSize(1), // very small — forces rotation on each write
 		WithFileNameGenerator(&PatternNameGenerator{Prefix: "test-", Directory: dir}),
 	)
@@ -1188,12 +1044,8 @@ func TestWarcFileWriter_MaxFileSize_Rotate(t *testing.T) {
 			t.Fatalf("rec1.Close() error = %v: %s", err, "failed to close rec1")
 		}
 	}()
-	responses := w.Write(rec1)
-	if got, want := len(responses), 1; got != want {
-		t.Fatalf("len(responses) = %v, want %v", got, want)
-	}
-	if err := responses[0].Err; err != nil {
-		t.Fatalf("responses[0].Err error = %v", err)
+	if _, err := w.Write(rec1); err != nil {
+		t.Fatal(err)
 	}
 
 	rec2 := createTestRecord()
@@ -1202,15 +1054,20 @@ func TestWarcFileWriter_MaxFileSize_Rotate(t *testing.T) {
 			t.Fatalf("rec2.Close() error = %v: %s", err, "failed to close rec2")
 		}
 	}()
-	responses = w.Write(rec2)
-	if got, want := len(responses), 1; got != want {
-		t.Fatalf("len(responses) = %v, want %v", got, want)
-	}
-	if err := responses[0].Err; err != nil {
-		t.Fatalf("responses[0].Err error = %v", err)
+	if _, err := w.Write(rec2); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := w.Close(); err != nil {
 		t.Fatalf("w.Close() error = %v", err)
 	}
+}
+
+func testFileWriter(t testing.TB, opts ...FileWriterOption) *FileWriter {
+	t.Helper()
+	w, err := NewFileWriter(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
 }

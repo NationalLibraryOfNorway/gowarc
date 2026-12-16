@@ -920,7 +920,7 @@ func TestRecordBuilderExtensionRoundTrip(t *testing.T) {
 			}
 			defer checkClose(t, r)
 			var wire bytes.Buffer
-			if _, _, err := NewMarshaler().Marshal(&wire, r, 0); err != nil {
+			if _, err := WriteRecord(&wire, r); err != nil {
 				t.Fatal(err)
 			}
 			read, _, w, err := testDecoder(WithStrictValidation()).read(bufio.NewReader(&wire))

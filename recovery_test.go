@@ -320,7 +320,7 @@ func TestRawBlockFallback(t *testing.T) {
 				checkRaw(t, healthy.WarcRecord, valid)
 				checkRaw(t, rec.WarcRecord, tc.body)
 				var serialized bytes.Buffer
-				if _, _, err := NewMarshaler().Marshal(&serialized, rec.WarcRecord, 0); err != nil {
+				if _, err := WriteRecord(&serialized, rec.WarcRecord); err != nil {
 					t.Fatal(err)
 				}
 				if !strings.HasSuffix(serialized.String(), "\r\n\r\n"+tc.body+"\r\n\r\n") {

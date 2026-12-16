@@ -45,20 +45,61 @@ func recompress(src io.Reader, dst io.Writer) (err error) {
         return err
     }
     defer func() { err = errors.Join(err, reader.Close()) }()
-    marshaler := gowarc.NewMarshaler()
+    writer, err := gowarc.NewWriter(dst, gowarc.WriterConfig{Compression: gowarc.Gzip})
+    if err != nil {
+        return err
+    }
+    defer func() { err = errors.Join(err, writer.Close()) }()
     for rec, readErr := range reader.Records() {
         if readErr != nil {
             return errors.Join(readErr, rec.Close())
         }
-        member := gzip.NewWriter(dst) // compress/gzip
-        _, _, writeErr := marshaler.Marshal(member, rec.WarcRecord, 0)
-        if err := errors.Join(writeErr, member.Close(), rec.Close()); err != nil {
+        _, writeErr := writer.Write(rec.WarcRecord)
+        if err := errors.Join(writeErr, rec.Close()); err != nil {
             return err
         }
     }
     return nil
 }
 ```
+
+### Writing in v6
+
+| Task | API |
+| --- | --- |
+| Serialize one uncompressed record | `WriteRecord(dst, record)` returns a byte count and error |
+| Write to an existing stream | `NewWriter(dst, WriterConfig{})` defaults to plain WARC |
+| Manage output files | `NewFileWriter(opts...)` defaults to gzip with a 1 GiB rotation target |
+| Write multiple files concurrently | `NewWriterPool(count, opts...)` distributes requests round-robin |
+
+These APIs replace `Marshaler` and `WarcFileWriter`. Constructors return errors.
+The old segmentation and custom marshaler options have been removed.
+All writers borrow records. Close each record yourself, including after a
+failed write. A stream writer also leaves its destination open. Use
+`WriterConfig.Offset` to label the starting position when appending to an
+already positioned destination.
+
+Each successful `Write` returns a `WriteResult`. Its `Position` measures the
+physical bytes, including the complete gzip member when compressed.
+File writers also return the final base filename, which becomes available on disk after
+successful rotation or close. Check the errors from both writing and closing.
+If the final filename already exists, publication fails and the new archive
+stays under its temporary name. Use unique prefixes for independent writers sharing a directory.
+Linux uses a no-replace rename when supported. The Linux fallback and
+other Unix platforms require hard-link support.
+
+File writers and pools support concurrent calls. Use `WriteBatch` for
+related records. A batch stays on one writer and may span file rotations.
+The writer checks that all blocks are available before starting a batch.
+A subsequent error returns the successful prefix without rolling back bytes.
+Generated warcinfo and concurrent references affect only serialized headers.
+
+After an output failure, discard the stream writer. A file writer closes
+the affected file under its temporary name (default `.open`) and starts a
+fresh file on the next request. Earlier records can still refer to that
+file. Use `WithFailedFileHook` to handle the retained path and error.
+A failed post-publication hook leaves the final file in place. Hooks run
+synchronously and must not reenter the writer or pool.
 
 ### Record framing and recovery
 
