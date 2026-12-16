@@ -498,7 +498,7 @@ func TestWarcFileReader(t *testing.T) {
 	filePath := filepath.Join(dir, files[0])
 
 	t.Run("read back records", func(t *testing.T) {
-		reader, err := NewWarcFileReader(filePath, 0)
+		reader, err := Open(filePath, ReaderConfig{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -536,7 +536,7 @@ func TestWarcFileReader(t *testing.T) {
 	})
 
 	t.Run("read with offset", func(t *testing.T) {
-		reader, err := NewWarcFileReader(filePath, 999999)
+		reader, err := Open(filePath, ReaderConfig{Offset: 999999})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -553,7 +553,7 @@ func TestWarcFileReader(t *testing.T) {
 	})
 
 	t.Run("directory error", func(t *testing.T) {
-		_, err := NewWarcFileReader(dir, 0)
+		_, err := Open(dir, ReaderConfig{})
 		if err == nil {
 			t.Errorf("err: expected an error")
 		}
@@ -563,7 +563,7 @@ func TestWarcFileReader(t *testing.T) {
 	})
 
 	t.Run("nonexistent file", func(t *testing.T) {
-		_, err := NewWarcFileReader(filepath.Join(dir, "no-such-file.warc"), 0)
+		_, err := Open(filepath.Join(dir, "no-such-file.warc"), ReaderConfig{})
 		if err == nil {
 			t.Errorf("err: expected an error")
 		}
@@ -615,7 +615,7 @@ func TestNewWarcFileReaderFromStream(t *testing.T) {
 			}
 		}()
 
-		reader, err := NewWarcFileReaderFromStream(f, 0)
+		reader, err := NewReader(f, ReaderConfig{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -643,7 +643,7 @@ func TestNewWarcFileReaderFromStream(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		reader, err := NewWarcFileReaderFromStream(bytes.NewReader(data), 0)
+		reader, err := NewReader(bytes.NewReader(data), ReaderConfig{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

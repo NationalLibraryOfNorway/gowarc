@@ -155,7 +155,7 @@ func TestWARCHeaderSpecVersionLine(t *testing.T) {
 	for _, version := range []string{"1.0", "1.1", "1.0invalid", "1.10", "2.0"} {
 		t.Run(version, func(t *testing.T) {
 			raw := fmt.Sprintf("WARC/%s\r\n%s\r\n\r\n\r\n", version, specTestHeader(Resource))
-			record, _, _, err := NewUnmarshaler(WithStrictValidation()).Unmarshal(bufio.NewReader(strings.NewReader(raw)))
+			record, _, _, err := testDecoder(WithStrictValidation()).read(bufio.NewReader(strings.NewReader(raw)))
 			if record != nil {
 				t.Cleanup(func() { _ = record.Close() })
 			}
@@ -185,7 +185,7 @@ func TestWARCHeaderSpecFieldSyntax(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(version.String()+"/"+tc.name, func(t *testing.T) {
 				raw := fmt.Sprintf("%s\r\n%s%s\r\n\r\n\r\n\r\n", version, specTestHeader(Resource), tc.line)
-				record, _, _, err := NewUnmarshaler(WithStrictValidation()).Unmarshal(bufio.NewReader(strings.NewReader(raw)))
+				record, _, _, err := testDecoder(WithStrictValidation()).read(bufio.NewReader(strings.NewReader(raw)))
 				if record != nil {
 					t.Cleanup(func() { _ = record.Close() })
 				}

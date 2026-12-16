@@ -508,8 +508,8 @@ func Test_writeRecord_RawBytesError(t *testing.T) {
 		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest" +
 		"\r\n\r\n"
 
-	u := NewUnmarshaler(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
+	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
+	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

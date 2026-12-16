@@ -51,12 +51,12 @@ func TestWithHeaderOnlyOffsets(t *testing.T) {
 			}
 			const prefix = "skip"
 			raw := append(append([]byte(prefix), a...), b...)
-			full, err := NewWarcFileReaderFromStream(bytes.NewReader(raw), int64(len(prefix)))
+			full, err := NewReader(bytes.NewReader(raw), ReaderConfig{Offset: int64(len(prefix))})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer checkClose(t, full)
-			scan, err := NewWarcFileReaderFromStream(bytes.NewReader(raw), int64(len(prefix)), WithHeaderOnly())
+			scan, err := NewReader(bytes.NewReader(raw), ReaderConfig{Offset: int64(len(prefix))}, WithHeaderOnly())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +101,7 @@ func TestWithHeaderOnlyValidation(t *testing.T) {
 		{WithHeaderOnly(), WithStrictValidation(), WithBlockErrorPolicy(ErrFail), WithFixDigest(true), WithAddMissingDigest(true)},
 		{WithNoValidation(), WithHeaderOnly()},
 	} {
-		record, _, warnings, err := NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(strings.NewReader(raw)))
+		record, _, warnings, err := testDecoder(opts...).read(bufio.NewReader(strings.NewReader(raw)))
 		if err != nil || len(warnings) != 0 {
 			t.Fatalf("header-only read: error %v, warnings %v", err, warnings)
 		}
@@ -111,7 +111,7 @@ func TestWithHeaderOnlyValidation(t *testing.T) {
 		checkClose(t, record)
 	}
 
-	record, _, warnings, err := NewUnmarshaler(WithSkipParseBlock()).Unmarshal(bufio.NewReader(strings.NewReader(raw)))
+	record, _, warnings, err := testDecoder(WithSkipParseBlock()).read(bufio.NewReader(strings.NewReader(raw)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestWithHeaderOnlyValidation(t *testing.T) {
 	}
 
 	badHeader := strings.Replace(raw, digest, "malformed", 1)
-	_, _, _, err = NewUnmarshaler(WithHeaderOnly(), WithStrictValidation()).Unmarshal(bufio.NewReader(strings.NewReader(badHeader)))
+	_, _, _, err = testDecoder(WithHeaderOnly(), WithStrictValidation()).read(bufio.NewReader(strings.NewReader(badHeader)))
 	var field *HeaderFieldError
 	if !errors.As(err, &field) || field.FieldName != WarcBlockDigest {
 		t.Errorf("got %v, want a digest header error", err)
@@ -132,7 +132,7 @@ func TestWithHeaderOnlyLength(t *testing.T) {
 	for _, fields := range []string{"", "Content-Length: x\r\n", "Content-Length: -1\r\n",
 		"Content-Length: +1\r\n", "Content-Length: 9223372036854775808\r\n"} {
 		raw := headerOnlyWire("resource", "text/plain", fields, "\r\n\r\n")
-		_, _, _, err := NewUnmarshaler(WithHeaderOnly(), WithNoValidation()).Unmarshal(bufio.NewReader(strings.NewReader(raw)))
+		_, _, _, err := testDecoder(WithHeaderOnly(), WithNoValidation()).read(bufio.NewReader(strings.NewReader(raw)))
 		var field *HeaderFieldError
 		if !errors.As(err, &field) || field.FieldName != ContentLength {
 			t.Errorf("fields %q: got %v, want a Content-Length error", fields, err)
@@ -140,7 +140,7 @@ func TestWithHeaderOnlyLength(t *testing.T) {
 	}
 	short := headerOnlyWire("resource", "text/plain", "Content-Length: 7\r\n", "abc")
 	for _, raw := range [][]byte{[]byte(short), headerOnlyGzip(t, short)} {
-		reader, err := NewWarcFileReaderFromStream(bytes.NewReader(raw), 0, WithHeaderOnly(), WithNoValidation())
+		reader, err := NewReader(bytes.NewReader(raw), ReaderConfig{}, WithHeaderOnly(), WithNoValidation())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,8 +164,8 @@ func TestWithHeaderOnlyFraming(t *testing.T) {
 	header := headerOnlyWire("resource", "text/plain", "Content-Length: 0\r\n", "")
 	for _, policy := range []ErrorPolicy{ErrWarn, ErrFail} {
 		data := bufio.NewReader(strings.NewReader(header + header + "\r\n\r\n"))
-		u := NewUnmarshaler(WithHeaderOnly(), WithSpecViolationPolicy(policy))
-		record, _, warnings, err := u.Unmarshal(data)
+		u := testDecoder(WithHeaderOnly(), WithSpecViolationPolicy(policy))
+		record, _, warnings, err := u.read(data)
 		if policy == ErrWarn {
 			if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "end of record marker") {
 				t.Fatalf("got error %v and warnings %v, want one delimiter warning", err, warnings)
@@ -174,7 +174,7 @@ func TestWithHeaderOnlyFraming(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), "end of record marker") {
 			t.Fatalf("got %v, want delimiter error", err)
 		}
-		next, offset, _, err := u.Unmarshal(data)
+		next, offset, _, err := u.read(data)
 		if err != nil || offset != 0 {
 			t.Fatalf("next record offset %d, error %v", offset, err)
 		}
@@ -187,7 +187,7 @@ func TestWithHeaderOnlyReadError(t *testing.T) {
 	for _, block := range []string{"a", "abc"} {
 		raw := headerOnlyWire("resource", "text/plain", "Content-Length: 3\r\n", block)
 		input := io.MultiReader(strings.NewReader(raw), iotest.ErrReader(readErr))
-		record, _, _, err := NewUnmarshaler(WithHeaderOnly(), WithNoValidation()).Unmarshal(bufio.NewReader(input))
+		record, _, _, err := testDecoder(WithHeaderOnly(), WithNoValidation()).read(bufio.NewReader(input))
 		if record != nil || !errors.Is(err, readErr) {
 			t.Errorf("block %q: got record %v, error %v, want %v", block, record, err, readErr)
 		}
@@ -212,7 +212,7 @@ func TestWithHeaderOnlyGzipTrailer(t *testing.T) {
 			} else {
 				bad[len(bad)-test.byteFromEnd] ^= 1
 			}
-			record, _, _, err := NewUnmarshaler(WithHeaderOnly(), WithStrictValidation()).Unmarshal(bufio.NewReader(bytes.NewReader(bad)))
+			record, _, _, err := testDecoder(WithHeaderOnly(), WithStrictValidation()).read(bufio.NewReader(bytes.NewReader(bad)))
 			if record != nil || !errors.Is(err, test.err) {
 				t.Fatalf("got record %v and error %v, want %v", record, err, test.err)
 			}
@@ -224,7 +224,7 @@ func TestWithHeaderOnlyBlockUnavailable(t *testing.T) {
 	const profile = ProfileServerNotModifiedV1_1
 	raw := headerOnlyWire("revisit", "text/plain", "Content-Length: 0\r\nWARC-Profile: "+profile+"\r\n", "") + "\r\n\r\n"
 	data := bufio.NewReader(strings.NewReader(raw))
-	record, _, _, err := NewUnmarshaler(WithHeaderOnly()).Unmarshal(data)
+	record, _, _, err := testDecoder(WithHeaderOnly()).read(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestWithHeaderOnlyBlockUnavailable(t *testing.T) {
 		t.Errorf("Merge returned %v", err)
 	}
 	data.Reset(strings.NewReader(raw))
-	full, _, _, err := NewUnmarshaler().Unmarshal(data)
+	full, _, _, err := testDecoder().read(data)
 	if err != nil {
 		t.Fatal(err)
 	}

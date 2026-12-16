@@ -32,7 +32,7 @@ func TestRecordFramingOffsets(t *testing.T) {
 			const padding = "\n\r\r\n\n"
 			records := []string{plain, compressed, compressed, plain}
 			raw := padding + strings.Join(records, padding) + padding
-			reader, err := NewWarcFileReaderFromStream(iotest.OneByteReader(strings.NewReader(raw)), start, opts...)
+			reader, err := NewReader(iotest.OneByteReader(strings.NewReader(raw)), ReaderConfig{Offset: start}, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestRecordFramingIterator(t *testing.T) {
 					}
 					const start = 17
 					raw := tc.prefix + tc.tail
-					reader, err := NewWarcFileReaderFromStream(strings.NewReader(strings.Repeat("x", start)+raw), start, opts...)
+					reader, err := NewReader(strings.NewReader(strings.Repeat("x", start)+raw), ReaderConfig{Offset: start}, opts...)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -161,7 +161,7 @@ func TestRecordFramingUnmarshal(t *testing.T) {
 					if tc.want == readErr {
 						input = io.MultiReader(input, iotest.ErrReader(readErr))
 					}
-					rec, offset, _, err := NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(input))
+					rec, offset, _, err := testDecoder(opts...).read(bufio.NewReader(input))
 					if rec != nil || offset != 2 || !errors.Is(err, tc.want) {
 						t.Fatalf("got record %v, offset %d, error %v, want nil, 2, %v", rec, offset, err, tc.want)
 					}
@@ -178,7 +178,7 @@ func TestRecordRecoveryGap(t *testing.T) {
 	for _, wire := range []string{plain, string(headerOnlyGzip(t, plain))} {
 		for _, policy := range []WarcRecordOption{WithNoValidation(), WithStrictValidation()} {
 			input := iotest.OneByteReader(strings.NewReader(padding + gap + wire + padding + plain))
-			reader, err := NewWarcFileReaderFromStream(input, 13, WithRecordRecovery(), policy)
+			reader, err := NewReader(input, ReaderConfig{Offset: 13}, WithRecordRecovery(), policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func TestRecordRecoveryGap(t *testing.T) {
 func TestRecordRecoveryTruncation(t *testing.T) {
 	for _, tail := range []string{"WARC", "\x1f", "WARC/1.1\r\n", "\x1f\x8b"} {
 		data := bufio.NewReader(strings.NewReader("bad" + tail))
-		rec, offset, _, err := NewUnmarshaler(WithRecordRecovery()).Unmarshal(data)
+		rec, offset, _, err := testDecoder(WithRecordRecovery()).read(data)
 		if rec != nil || offset != 3 || !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("tail %q: got %v at %d, error %v", tail, rec, offset, err)
 		}
@@ -239,7 +239,7 @@ func TestFramingDiagnostics(t *testing.T) {
 		{wire[:len(wire)-1], RecordTerminator, "incomplete end of record marker"},
 	} {
 		for _, opts := range [][]WarcRecordOption{nil, {WithHeaderOnly()}, {WithNoValidation()}} {
-			_, _, _, err := NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(strings.NewReader(tc.raw)))
+			_, _, _, err := testDecoder(opts...).read(bufio.NewReader(strings.NewReader(tc.raw)))
 			var framing *RecordFramingError
 			if !errors.As(err, &framing) || framing.Stage != tc.stage || !errors.Is(err, io.ErrUnexpectedEOF) ||
 				!strings.Contains(err.Error(), tc.detail) || strings.Contains(err.Error(), "secret") {
@@ -252,7 +252,7 @@ func TestFramingDiagnostics(t *testing.T) {
 			}
 		}
 	}
-	_, offset, _, err := NewUnmarshaler(WithRecordRecovery()).Unmarshal(bufio.NewReader(strings.NewReader("\r\njunk")))
+	_, offset, _, err := testDecoder(WithRecordRecovery()).read(bufio.NewReader(strings.NewReader("\r\njunk")))
 	if offset != 2 || !errors.Is(err, ErrNoRecord) || !strings.Contains(err.Error(), "scanned 4 bytes") {
 		t.Fatalf("failed scan at %d: %v", offset, err)
 	}

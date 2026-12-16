@@ -303,8 +303,8 @@ func WithPartialRecords() WarcRecordOption {
 }
 
 // WithRecordRecovery scans past unexpected bytes at a record boundary to
-// find the next WARC or gzip signature. A [SkippedBytesError] is reported in
-// [Record.Validation] or the validation returned by [Unmarshaler.Unmarshal],
+// find the next WARC signature or, on physical input, gzip signature. A [SkippedBytesError] is reported in
+// [Record.Validation],
 // even with [WithNoValidation]. CR and LF padding needs no recovery.
 //
 // Recovery does not suppress truncation, read errors or record parsing errors.
@@ -316,8 +316,7 @@ func WithRecordRecovery() WarcRecordOption {
 }
 
 // WithHeaderOnly makes readers parse WARC headers and discard the content block.
-// It applies to [NewUnmarshaler], [NewWarcFileReader], [NewWarcFileReaderFromStream]
-// and [NewSequentialGzipReader].
+// It applies to [Open] and [NewReader].
 //
 // An unusable Content-Length or a short block is fatal.
 // [WithPartialRecords] and [WithRawBlockFallback] require

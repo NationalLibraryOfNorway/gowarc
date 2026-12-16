@@ -17,7 +17,6 @@
 package gowarc_test
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -26,6 +25,12 @@ import (
 	"github.com/nationallibraryofnorway/gowarc/v6"
 	"github.com/nationallibraryofnorway/whatwg-url/url"
 )
+
+func mustClose(c io.Closer) {
+	if err := c.Close(); err != nil {
+		panic(err)
+	}
+}
 
 func ExampleWithUrlParserOptions() {
 	builder := gowarc.NewRecordBuilder(gowarc.Resource,
@@ -60,7 +65,7 @@ func ExampleNewRecordBuilder() {
 	// Output: WARC record: version: WARC/1.1, type: response, id: urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008
 }
 
-func ExampleUnmarshaler() {
+func ExampleNewReader() {
 	data := bytes.NewBufferString("  WARC/1.1\r\n" +
 		"WARC-Date: 2017-03-06T04:03:53Z\r\n" +
 		"WARC-Record-ID: <urn:uuid:e9a0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
@@ -72,11 +77,14 @@ func ExampleUnmarshaler() {
 		"\r\n" +
 		"format: WARC File Format 1.1\r\n" +
 		"\r\n\r\n")
-	input := bufio.NewReader(data)
-
-	// Create a new unmarshaler
-	unmarshaler := gowarc.NewUnmarshaler(gowarc.WithRecordRecovery())
-	wr, off, validation, err := unmarshaler.Unmarshal(input)
+	r, err := gowarc.NewReader(data, gowarc.ReaderConfig{}, gowarc.WithRecordRecovery())
+	if err != nil {
+		panic(err)
+	}
+	defer mustClose(r)
+	result, err := r.Next()
+	defer mustClose(result)
+	wr, off, validation := result.WarcRecord, result.Offset, result.Validation
 	if err == nil {
 		fmt.Printf("Offset: %d, %s\n", off, wr)
 		if len(validation) > 0 {
@@ -115,8 +123,8 @@ func ExampleNewWarcFileWriter() {
 	}
 }
 
-func ExampleNewWarcFileReader() {
-	reader, err := gowarc.NewWarcFileReader("test.warc.gz", 0, gowarc.WithStrictValidation())
+func ExampleOpen() {
+	reader, err := gowarc.Open("test.warc.gz", gowarc.ReaderConfig{}, gowarc.WithStrictValidation())
 	if err != nil {
 		fmt.Println("Error creating warc reader:", err)
 		return
@@ -178,8 +186,13 @@ func ExampleWithPartialRecords() {
 		"WARC-Date: 2026-01-01T00:00:00Z\r\n" +
 		"WARC-Target-URI: https://example.org/\r\n" +
 		"Content-Type: text/plain\r\nContent-Length: 8\r\n\r\nhello"
-	u := gowarc.NewUnmarshaler(gowarc.WithPartialRecords())
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(bytes.NewBufferString(wire)))
+	r, err := gowarc.NewReader(bytes.NewBufferString(wire), gowarc.ReaderConfig{}, gowarc.WithPartialRecords())
+	if err != nil {
+		panic(err)
+	}
+	defer mustClose(r)
+	result, err := r.Next()
+	rec := result.WarcRecord
 	if rec != nil {
 		defer func() {
 			if err := rec.Close(); err != nil {
@@ -211,8 +224,13 @@ func ExampleWithRawBlockFallback() {
 		"WARC-Target-URI: https://example.org/\r\n" +
 		"Content-Type: application/http;msgtype=response\r\n" +
 		"Content-Length: 3\r\n\r\nbad\r\n\r\n"
-	u := gowarc.NewUnmarshaler(gowarc.WithRawBlockFallback())
-	rec, _, findings, err := u.Unmarshal(bufio.NewReader(bytes.NewBufferString(wire)))
+	r, err := gowarc.NewReader(bytes.NewBufferString(wire), gowarc.ReaderConfig{}, gowarc.WithRawBlockFallback())
+	if err != nil {
+		panic(err)
+	}
+	defer mustClose(r)
+	result, err := r.Next()
+	rec, findings := result.WarcRecord, result.Validation
 	if err != nil {
 		panic(err)
 	}

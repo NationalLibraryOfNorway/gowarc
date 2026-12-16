@@ -47,7 +47,7 @@ func TestGzipMemberTrailingData(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, tail := range []string{wire, "\r\n" + wire, strings.Repeat("\n", 65536) + wire, "WAR", "!"} {
 				input := bufio.NewReader(bytes.NewReader(gzipMembers(t, wire+tail)))
-				rec, _, _, err := NewUnmarshaler(tc.opts...).Unmarshal(input)
+				rec, _, _, err := testDecoder(tc.opts...).read(input)
 				var frame *RecordFramingError
 				var incomplete *IncompleteRecordError
 				if rec != nil || !errors.Is(err, ErrGzipMemberTrailingData) ||
@@ -66,7 +66,7 @@ func TestGzipMemberIteration(t *testing.T) {
 	wire := framingRecord()
 	first := gzipMembers(t, wire+"\r\n\n")
 	data := append(first, gzipMembers(t, wire+wire, wire)...)
-	r, err := NewWarcFileReaderFromStream(bytes.NewReader(data), 0)
+	r, err := NewReader(bytes.NewReader(data), ReaderConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestGzipMemberIteration(t *testing.T) {
 	}
 
 	data = gzipMembers(t, wire[:len(wire)-6], wire[len(wire)-6:])
-	split, err := NewWarcFileReaderFromStream(bytes.NewReader(data), 0)
+	split, err := NewReader(bytes.NewReader(data), ReaderConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestSequentialGzipLayouts(t *testing.T) {
 				if header {
 					opts = append(opts, WithHeaderOnly())
 				}
-				r, err := NewSequentialGzipReader(bytes.NewReader(gzipMembers(t, members...)), opts...)
+				r, err := NewReader(bytes.NewReader(gzipMembers(t, members...)), ReaderConfig{Mode: Sequential}, opts...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +125,7 @@ func TestSequentialGzipLayouts(t *testing.T) {
 				var off int64
 				for _, wire := range []string{a, b, a} {
 					rec, err := r.Next()
-					if err != nil || rec.WarcRecord == nil || rec.UncompressedOffset != off || rec.UncompressedSize != int64(len(wire)) || (rec.WarcRecord.Block() == nil) != header {
+					if err != nil || rec.WarcRecord == nil || rec.Space != Uncompressed || rec.Offset != off || rec.Size != int64(len(wire)) || (rec.WarcRecord.Block() == nil) != header {
 						t.Fatalf("at %d: %+v, %v", off, rec, err)
 					}
 					checkClose(t, rec)
@@ -154,7 +154,7 @@ func TestSequentialGzipErrors(t *testing.T) {
 		{"garbage", gzipMembers(t, wire+wire+"!"), ErrNoRecord},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := NewSequentialGzipReader(bytes.NewReader(tc.input))
+			r, err := NewReader(bytes.NewReader(tc.input), ReaderConfig{Mode: Sequential})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestSequentialGzipErrors(t *testing.T) {
 func TestSequentialGzipRecovery(t *testing.T) {
 	wire := framingRecord()
 	data := gzipMembers(t, "junk"+wire+wire[:len(wire)-5])
-	r, err := NewSequentialGzipReader(bytes.NewReader(data), WithRecordRecovery(), WithPartialRecords())
+	r, err := NewReader(bytes.NewReader(data), ReaderConfig{Mode: Sequential}, WithRecordRecovery(), WithPartialRecords())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestSequentialGzipRecovery(t *testing.T) {
 	rec, err := r.Next()
 	defer checkClose(t, rec)
 	var gap *SkippedBytesError
-	if err != nil || rec.UncompressedOffset != 4 || len(rec.Validation) == 0 || !errors.As(rec.Validation[0], &gap) || gap.Count != 4 {
+	if err != nil || rec.Offset != 4 || len(rec.Validation) == 0 || !errors.As(rec.Validation[0], &gap) || gap.Count != 4 {
 		t.Fatalf("recovered: %+v, %v", rec, err)
 	}
 	partial, err := r.Next()
@@ -209,10 +209,10 @@ func (s *gzipTestSource) Close() error {
 func TestSequentialGzipOwnership(t *testing.T) {
 	data := gzipMembers(t, framingRecord())
 	src := &gzipTestSource{Reader: bytes.NewReader(data)}
-	if _, err := NewSequentialGzipReader(src, WithHeaderOnly(), WithPartialRecords()); err == nil || src.closed || src.Len() != len(data) {
+	if _, err := NewReader(src, ReaderConfig{Mode: Sequential}, WithHeaderOnly(), WithPartialRecords()); err == nil || src.closed || src.Len() != len(data) {
 		t.Fatalf("invalid options: %v, closed %v, remaining %d", err, src.closed, src.Len())
 	}
-	r, err := NewSequentialGzipReader(src)
+	r, err := NewReader(src, ReaderConfig{Mode: Sequential})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,9 +221,88 @@ func TestSequentialGzipOwnership(t *testing.T) {
 		t.Fatal("source still open")
 	}
 
-	bad := &gzipTestSource{Reader: bytes.NewReader([]byte("invalid gzip header"))}
+	bad := &gzipTestSource{Reader: bytes.NewReader([]byte("\x1f\x8binvalid gzip header"))}
 	var frame *RecordFramingError
-	if _, err := NewSequentialGzipReader(bad); !errors.As(err, &frame) || frame.Stage != GzipHeader || bad.closed {
+	if _, err := NewReader(bad, ReaderConfig{Mode: Sequential}); !errors.As(err, &frame) || frame.Stage != GzipHeader || bad.closed {
 		t.Fatalf("bad header: %v, closed %v", err, bad.closed)
+	}
+}
+
+func TestReaderPositions(t *testing.T) {
+	wire := framingRecord()
+	member := gzipMembers(t, wire)
+	for _, tc := range []struct {
+		name  string
+		mode  ReadMode
+		data  []byte
+		space OffsetSpace
+		size  int
+		count int
+	}{
+		{"plain", Sequential, []byte(wire), Physical, len(wire), 1},
+		{"aligned", RecordAligned, member, Physical, len(member), 1},
+		{"padded single", Sequential, append([]byte("\r\n"), member...), Uncompressed, len(wire), 1},
+		{"padded shared", Sequential, append(bytes.Repeat([]byte("\n"), 8192), gzipMembers(t, wire+wire)...), Uncompressed, len(wire), 2},
+		{"variable", Sequential, gzipMembers(t, wire+wire+wire, wire, wire+wire), Uncompressed, len(wire), 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewReader(bytes.NewReader(tc.data), ReaderConfig{Mode: tc.mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, r)
+			n := 0
+			for rec, err := range r.Records() {
+				checkClose(t, rec)
+				want := Position{Offset: int64(n * tc.size), Size: int64(tc.size), Space: tc.space}
+				if err != nil || rec.Position != want {
+					t.Fatalf("record %d: %v %v, want %v", n, rec.Position, err, want)
+				}
+				off, size, ok := rec.PhysicalRange()
+				if ok != (tc.space == Physical) || ok && (off != want.Offset || size != want.Size) {
+					t.Fatalf("physical range: %d %d %v", off, size, ok)
+				}
+				n++
+			}
+			if n != tc.count {
+				t.Fatalf("got %d records, want %d", n, tc.count)
+			}
+		})
+	}
+}
+
+func TestSequentialRecoveryOnlyScansWARC(t *testing.T) {
+	const junk = "!\x1f\x8bgarbage"
+	data := gzipMembers(t, junk+framingRecord())
+	r, err := NewReader(bytes.NewReader(data), ReaderConfig{Mode: Sequential}, WithRecordRecovery())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, r)
+	rec, err := r.Next()
+	defer checkClose(t, rec)
+	if err != nil || rec.Offset != int64(len(junk)) || rec.Space != Uncompressed || len(rec.Validation) == 0 {
+		t.Fatalf("got %+v %v", rec, err)
+	}
+}
+
+func TestSequentialRejectsOffsetBeforeRead(t *testing.T) {
+	src := bytes.NewReader([]byte("abc"))
+	if _, err := NewReader(src, ReaderConfig{Mode: Sequential, Offset: 1}); err == nil || src.Len() != 3 {
+		t.Fatalf("error %v remaining %d", err, src.Len())
+	}
+}
+
+func TestSequentialPlainPadding(t *testing.T) {
+	const padding = "\r\n\n"
+	r, err := NewReader(strings.NewReader(padding+framingRecord()), ReaderConfig{Mode: Sequential})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, r)
+	rec, err := r.Next()
+	defer checkClose(t, rec)
+	if err != nil || rec.Space != Physical || rec.Offset != int64(len(padding)) {
+		t.Fatalf("position %+v, error %v", rec.Position, err)
 	}
 }

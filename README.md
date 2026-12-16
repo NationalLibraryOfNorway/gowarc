@@ -9,22 +9,28 @@ A library for creating, parsing and evaluating WARC-files, written in go.
 
 ## Migrating to v6
 
-Change imports to `github.com/nationallibraryofnorway/gowarc/v6`.
+Change imports to `github.com/nationallibraryofnorway/gowarc/v6`. Use `Open(path, cfg, opts...)` or
+`NewReader(src, cfg, opts...)` for all layouts. Replace single-record
+`Unmarshal` calls with `Next()` and reuse the reader to retain buffered bytes.
+Both `Next()` and `Records()` return a `Record` with a `Position`. Check
+`rec.PhysicalRange()` before persisting an offset. Plain inputs retain
+physical positions in either mode.
 
 ### Reading gzip archives
 
 [WARC 1.1 Annex D](https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1-annotated/#annex-d-informative-compression-recommendations)
 recommends compressing each record independently for random access. This
-layout is optional. Choose the reader according to the offsets you need.
+layout is optional. Choose the mode according to the offsets you need.
 
-- `WarcFileReader` reports physical file offsets and sizes. It and
-  `Unmarshaler` require one complete record per gzip member. Non-padding
+- `ReaderConfig{}` defaults to `RecordAligned`. It reports physical file
+  offsets and sizes and requires one complete record per gzip member. Non-padding
   bytes after the record cause `ErrGzipMemberTrailingData` before the
   reader returns that record, even with recovery or validation disabled.
   A record cut short by a member boundary is reported as incomplete.
-- `NewSequentialGzipReader` reads gzip members as one decompressed stream.
-  Records can share a member or span members. Use `UncompressedOffset` and
-  `UncompressedSize` only with the decompressed data. Exhaust the iterator
+- `ReaderConfig{Mode: Sequential}` reads gzip members as one decompressed
+  stream starting at zero. Records can share a member or span members.
+  All gzip positions have `Space == Uncompressed`, including members
+  containing a single record. Exhaust the iterator
   to catch integrity errors that may arrive after the last record.
 
 For example, to convert a gzip archive to independently compressed records,
@@ -34,7 +40,7 @@ parsed records and can change their original wire representation.
 
 ```go
 func recompress(src io.Reader, dst io.Writer) (err error) {
-    reader, err := gowarc.NewSequentialGzipReader(src, gowarc.WithStrictValidation())
+    reader, err := gowarc.NewReader(src, gowarc.ReaderConfig{Mode: gowarc.Sequential}, gowarc.WithStrictValidation())
     if err != nil {
         return err
     }
@@ -65,18 +71,17 @@ every read and exhaust `Records()` to check the entire archive. Use
 `*gowarc.ContentLengthError` with the declared and actual byte counts.
 
 Choose recovery options independently. The same options apply to
-`Unmarshal`, `Next` and `Records`.
+`Next` and `Records`.
 
 | Situation | Reader option | Result |
 | --- | --- | --- |
-| Unexpected bytes between records | `WithRecordRecovery()` | Scan for the next WARC or gzip signature. A `SkippedBytesError` reports the gap ending at the next record's offset. A failed scan returns `ErrNoRecord`. |
+| Unexpected bytes between records | `WithRecordRecovery()` | Scan for the next WARC signature or, on physical input, gzip signature. A `SkippedBytesError` reports the gap ending at the next record's offset. A failed scan returns `ErrNoRecord`. |
 | Incomplete record | Default | Return an `IncompleteRecordError` and no record. |
 | Inspect surviving block bytes | `WithPartialRecords()` | Return the same error and, when a usable header and length are available, a record containing the original parsed header and a raw block. |
 | Complete block with malformed embedded content | `WithRawBlockFallback()` | Keep the original block bytes in a generic block with a `RawBlockFallbackError` finding. Healthy HTTP blocks retain their specialized types. |
 
 Inspect `Record.Validation` for recovery findings even when validation is
-disabled. The direct unmarshaler returns the same findings in its validation
-slice. A malformed HTTP chunk inside a complete WARC can have its own EOF
+disabled. A malformed HTTP chunk inside a complete WARC can have its own EOF
 error. Check the typed finding before deciding how to handle the record.
 
 Use `errors.As` to inspect `*gowarc.IncompleteRecordError` with or without

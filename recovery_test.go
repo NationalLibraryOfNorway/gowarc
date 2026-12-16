@@ -65,7 +65,7 @@ func TestIncompleteRecord(t *testing.T) {
 				case "raw fallback":
 					opts = append(opts, WithRawBlockFallback())
 				}
-				r, err := NewWarcFileReaderFromStream(input, base, opts...)
+				r, err := NewReader(input, ReaderConfig{Offset: base}, opts...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -146,7 +146,7 @@ func TestIncompleteRecordExcludesReadAndIntegrityFailures(t *testing.T) {
 			if tc.readErr != nil {
 				input = io.MultiReader(input, iotest.ErrReader(tc.readErr))
 			}
-			rec, _, _, err := NewUnmarshaler(opts...).Unmarshal(bufio.NewReader(input))
+			rec, _, _, err := testDecoder(opts...).read(bufio.NewReader(input))
 			var incomplete *IncompleteRecordError
 			if rec != nil || errors.As(err, &incomplete) || !errors.Is(err, tc.want) {
 				t.Errorf("got %v, %v, want %v", rec, err, tc.want)
@@ -163,7 +163,7 @@ func TestIncompleteRecordInEarlierMember(t *testing.T) {
 		if partial {
 			opts = append(opts, WithPartialRecords())
 		}
-		r, err := NewWarcFileReaderFromStream(strings.NewReader(member+string(headerOnlyGzip(t, framingRecord()))), 0, opts...)
+		r, err := NewReader(strings.NewReader(member+string(headerOnlyGzip(t, framingRecord()))), ReaderConfig{}, opts...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,11 +188,11 @@ func TestIncompleteRecordInEarlierMember(t *testing.T) {
 
 func TestPartialRecordsRequireFullReads(t *testing.T) {
 	opts := []WarcRecordOption{WithHeaderOnly(), WithPartialRecords()}
-	if _, err := NewWarcFileReaderFromStream(strings.NewReader(""), 0, opts...); err == nil {
+	if _, err := NewReader(strings.NewReader(""), ReaderConfig{}, opts...); err == nil {
 		t.Fatal("accepted incompatible options")
 	}
 	b := bufio.NewReader(strings.NewReader(framingRecord()))
-	if _, _, _, err := NewUnmarshaler(opts...).Unmarshal(b); err == nil {
+	if _, _, _, err := testDecoder(opts...).read(b); err == nil {
 		t.Fatal("accepted incompatible options")
 	}
 	if _, err := b.Peek(len(framingRecord())); err != nil {
@@ -215,7 +215,7 @@ func TestPartialHTTPPreservesMetadata(t *testing.T) {
 	partial := buf.String()
 	checkClose(t, w)
 	for _, input := range []string{wire, partial} {
-		r, err := NewWarcFileReaderFromStream(strings.NewReader(input), 0, WithPartialRecords(), WithRawBlockFallback(), WithFixContentLength(true), WithFixDigest(true), WithAddMissingDigest(true))
+		r, err := NewReader(strings.NewReader(input), ReaderConfig{}, WithPartialRecords(), WithRawBlockFallback(), WithFixContentLength(true), WithFixDigest(true), WithAddMissingDigest(true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,8 +255,8 @@ func TestPartialHTTPPreservesMetadata(t *testing.T) {
 func TestPartialRecordRequiresTrustworthyLength(t *testing.T) {
 	for _, fields := range []string{"", "Content-Length: -2\r\n", "Content-Length: 7\r\nContent-Length: 7\r\n"} {
 		wire := headerOnlyWire("resource", "text/plain", fields, "short")
-		u := NewUnmarshaler(WithNoValidation(), WithPartialRecords())
-		rec, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(wire)))
+		u := testDecoder(WithNoValidation(), WithPartialRecords())
+		rec, _, _, err := u.read(bufio.NewReader(strings.NewReader(wire)))
 		var field *HeaderFieldError
 		if rec != nil || !errors.As(err, &field) {
 			t.Errorf("fields %q: %v %v", fields, rec, err)
@@ -285,7 +285,7 @@ func TestRawBlockFallback(t *testing.T) {
 				second := makeWire("response", ApplicationHttp, valid)
 				opts := []WarcRecordOption{WithRawBlockFallback(), policy, WithBufferMaxMemBytes(1), WithAddMissingDigest(true), WithFixSyntaxErrors(true)}
 				input := string(headerOnlyGzip(t, wire)) + second
-				reader, err := NewWarcFileReaderFromStream(strings.NewReader(input), 0, opts...)
+				reader, err := NewReader(strings.NewReader(input), ReaderConfig{}, opts...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -333,28 +333,28 @@ func TestRawBlockFallback(t *testing.T) {
 
 func TestRawFallbackFailureBoundaries(t *testing.T) {
 	wire := headerOnlyWire("response", ApplicationHttp, "Content-Length: 3\r\n", "bad") + "\r\n\r\n"
-	if _, err := NewWarcFileReaderFromStream(strings.NewReader(wire), 0, WithHeaderOnly(), WithRawBlockFallback()); err == nil {
+	if _, err := NewReader(strings.NewReader(wire), ReaderConfig{}, WithHeaderOnly(), WithRawBlockFallback()); err == nil {
 		t.Fatal("expected incompatible options")
 	}
-	u := NewUnmarshaler(WithRawBlockFallback(), WithPartialRecords(), WithBufferMaxMemBytes(1), WithBufferTmpDir(t.TempDir()+"/missing"))
-	rec, _, _, err := u.Unmarshal(bufio.NewReader(strings.NewReader(wire)))
+	u := testDecoder(WithRawBlockFallback(), WithPartialRecords(), WithBufferMaxMemBytes(1), WithBufferTmpDir(t.TempDir()+"/missing"))
+	rec, _, _, err := u.read(bufio.NewReader(strings.NewReader(wire)))
 	if rec != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lost buffer error: %v", err)
 	}
-	u = NewUnmarshaler(WithRawBlockFallback(), WithSkipParseBlock(), WithNoValidation())
-	rec, _, validation, err := u.Unmarshal(bufio.NewReader(strings.NewReader(wire)))
+	u = testDecoder(WithRawBlockFallback(), WithSkipParseBlock(), WithNoValidation())
+	rec, _, validation, err := u.read(bufio.NewReader(strings.NewReader(wire)))
 	if err != nil || len(validation) != 0 {
 		t.Fatalf("explicit skip: %v %v", validation, err)
 	}
 	checkRaw(t, rec, "bad")
 	checkClose(t, rec)
 	bad := strings.Replace(wire, "Content-Length: 3", "WARC-Block-Digest: sha256:"+strings.Repeat("0", 64)+"\r\nContent-Length: 3", 1)
-	_, _, _, err = NewUnmarshaler(WithRawBlockFallback(), WithStrictValidation()).Unmarshal(bufio.NewReader(strings.NewReader(bad)))
+	_, _, _, err = testDecoder(WithRawBlockFallback(), WithStrictValidation()).read(bufio.NewReader(strings.NewReader(bad)))
 	var digest *DigestError
 	if !errors.As(err, &digest) {
 		t.Fatalf("lost strict digest error: %v", err)
 	}
-	_, _, _, err = NewUnmarshaler(WithRawBlockFallback()).Unmarshal(bufio.NewReader(strings.NewReader(wire[:len(wire)-5])))
+	_, _, _, err = testDecoder(WithRawBlockFallback()).read(bufio.NewReader(strings.NewReader(wire[:len(wire)-5])))
 	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("lost truncation: %v", err)
 	}
