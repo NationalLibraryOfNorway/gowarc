@@ -11,6 +11,49 @@ A library for creating, parsing and evaluating WARC-files, written in go.
 
 Change imports to `github.com/nationallibraryofnorway/gowarc/v5`.
 
+### Reading gzip archives
+
+[WARC 1.1 Annex D](https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1-annotated/#annex-d-informative-compression-recommendations)
+recommends compressing each record independently for random access. This
+layout is optional. Choose the reader according to the offsets you need.
+
+- `WarcFileReader` reports physical file offsets and sizes. It and
+  `Unmarshaler` require one complete record per gzip member. Non-padding
+  bytes after the record cause `ErrGzipMemberTrailingData` before the
+  reader returns that record, even with recovery or validation disabled.
+  A record cut short by a member boundary is reported as incomplete.
+- `NewSequentialGzipReader` reads gzip members as one decompressed stream.
+  Records can share a member or span members. Use `UncompressedOffset` and
+  `UncompressedSize` only with the decompressed data. Exhaust the iterator
+  to catch integrity errors that may arrive after the last record.
+
+For example, to convert a gzip archive to independently compressed records,
+pass the input and a temporary output to this function. Publish the output
+only after success and a successful output close. This example reserializes
+parsed records and can change their original wire representation.
+
+```go
+func recompress(src io.Reader, dst io.Writer) (err error) {
+    reader, err := gowarc.NewSequentialGzipReader(src, gowarc.WithStrictValidation())
+    if err != nil {
+        return err
+    }
+    defer func() { err = errors.Join(err, reader.Close()) }()
+    marshaler := gowarc.NewMarshaler()
+    for rec, readErr := range reader.Records() {
+        if readErr != nil {
+            return errors.Join(readErr, rec.Close())
+        }
+        member := gzip.NewWriter(dst) // compress/gzip
+        _, _, writeErr := marshaler.Marshal(member, rec.WarcRecord, 0)
+        if err := errors.Join(writeErr, member.Close(), rec.Close()); err != nil {
+            return err
+        }
+    }
+    return nil
+}
+```
+
 ### Record framing and recovery
 
 Readers check record boundaries even with `WithNoValidation()`. CR and LF

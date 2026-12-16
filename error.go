@@ -66,6 +66,10 @@ var (
 	// at a record boundary. With [WithRecordRecovery], it indicates that
 	// the reader could not find another record after unexpected bytes.
 	ErrNoRecord = errors.New("gowarc: no WARC record found")
+
+	// ErrGzipMemberTrailingData reports non-padding bytes after a record
+	// inside its gzip member. See [NewSequentialGzipReader] for shared members.
+	ErrGzipMemberTrailingData = errors.New("gowarc: unexpected data after WARC record in gzip member: physical offsets require one record per member; use NewSequentialGzipReader or recompress the archive")
 )
 
 // HeaderFieldError is used for violations of WARC header specification.
