@@ -337,7 +337,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 		if herr != errMissingEndOfHeaders {
 			return nil, nil, herr
 		}
-		if opts.rawBlockFallback && !(opts.fixSyntaxErrors && opts.errSyntax == ErrWarn && bytes.HasSuffix(hb, crlf)) {
+		if opts.rawBlockFallback && (!opts.fixSyntaxErrors || opts.errSyntax != ErrWarn || !bytes.HasSuffix(hb, crlf)) {
 			return nil, nil, &RawBlockFallbackError{Err: herr}
 		}
 		switch opts.errSyntax {

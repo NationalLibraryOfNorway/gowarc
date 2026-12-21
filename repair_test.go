@@ -223,7 +223,7 @@ func TestLegacyReaderSpillsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
+	defer checkClose(t, reader)
 	var out strings.Builder
 	for rec, err := range reader.Records() {
 		if err != nil {
