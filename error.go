@@ -188,6 +188,16 @@ func (e *ContentLengthError) Error() string {
 	return fmt.Sprintf("content length mismatch: header %d, actual %d", e.Expected, e.Actual)
 }
 
+// LegacyChunkedDigestError identifies a payload label verified against the
+// stored chunked body. Computed is the digest of the transfer-decoded entity.
+type LegacyChunkedDigestError struct{ *DigestError }
+
+func (e *LegacyChunkedDigestError) Error() string {
+	return fmt.Sprintf("legacy chunked digest: stored %s:%s, entity %s:%s", e.Algorithm, e.Expected, e.Algorithm, e.Computed)
+}
+
+func (e *LegacyChunkedDigestError) Unwrap() error { return e.DigestError }
+
 // RepairedError reports a correction applied to the record. Callers must
 // still check other findings and the result of writing the record.
 type RepairedError struct {

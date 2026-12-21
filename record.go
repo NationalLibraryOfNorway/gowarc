@@ -598,6 +598,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 
 	var blockDigest, payloadDigest *digest
 	var payloadDigestErr error
+	var legacyMatch bool
 	switch v := wr.Block().(type) {
 	case *genericBlock:
 		blockDigest = v.blockDigest
@@ -606,10 +607,12 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 		blockDigest = v.blockDigest
 		payloadDigest = v.payloadDigest
 		payloadDigestErr = v.payloadDigestErr
+		legacyMatch = v.legacyMatch
 	case *httpResponseBlock:
 		blockDigest = v.blockDigest
 		payloadDigest = v.payloadDigest
 		payloadDigestErr = v.payloadDigestErr
+		legacyMatch = v.legacyMatch
 	case *revisitBlock:
 		blockDigest = v.blockDigest
 	case *warcFieldsBlock:
@@ -669,13 +672,22 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 			}
 		} else if wr.opts.errSpec > ErrIgnore {
 			if err := payloadDigest.validate(); err != nil {
+				mismatch, ok := err.(*DigestError)
+				legacy := legacyMatch && ok
+				if legacy {
+					err = &LegacyChunkedDigestError{DigestError: mismatch}
+				}
 				switch wr.opts.errSpec {
 				case ErrIgnore:
 				case ErrWarn:
 					finding := fmt.Errorf("payload: %w", err)
-					if wr.opts.fixDigest && !wr.headers.hasDuplicate(WarcPayloadDigest) {
+					if (wr.opts.fixDigest || legacy && wr.opts.fixLegacyChunkedDigest) && !wr.headers.hasDuplicate(WarcPayloadDigest) {
 						payloadDigest.updateDigest()
-						finding = wr.opts.finding(correction(RepairIncorrectDigests, finding, WarcPayloadDigest, wr.headers.Get(WarcPayloadDigest), payloadDigest.format()))
+						category := RepairIncorrectDigests
+						if legacy {
+							category = RepairLegacyChunkedDigest
+						}
+						finding = wr.opts.finding(correction(category, finding, WarcPayloadDigest, wr.headers.Get(WarcPayloadDigest), payloadDigest.format()))
 						wr.headers.Set(WarcPayloadDigest, payloadDigest.format())
 					}
 					validation = append(validation, finding)

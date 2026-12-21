@@ -14,12 +14,13 @@ import (
 type RepairCategory string
 
 const (
-	RepairIncorrectDigests RepairCategory = "incorrect-digests"
-	RepairMissingDigests   RepairCategory = "missing-digests"
-	RepairSyntax           RepairCategory = "syntax"
-	RepairContentLength    RepairCategory = "content-length"
-	RepairMissingRecordID  RepairCategory = "missing-record-id"
-	RepairWarcFields       RepairCategory = "warc-fields"
+	RepairLegacyChunkedDigest RepairCategory = "legacy-chunked-digest"
+	RepairIncorrectDigests    RepairCategory = "incorrect-digests"
+	RepairMissingDigests      RepairCategory = "missing-digests"
+	RepairSyntax              RepairCategory = "syntax"
+	RepairContentLength       RepairCategory = "content-length"
+	RepairMissingRecordID     RepairCategory = "missing-record-id"
+	RepairWarcFields          RepairCategory = "warc-fields"
 )
 
 // WithRepairReporting wraps corrections in RepairedError and reports optional

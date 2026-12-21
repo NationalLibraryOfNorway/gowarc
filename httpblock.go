@@ -65,6 +65,7 @@ type baseHttpBlock struct {
 	httpHeader          *http.Header
 	payloadDigest       *digest
 	payloadDigestErr    error
+	legacyMatch         bool
 	chunked             bool
 	truncated           bool
 	hasTrailers         bool
@@ -427,6 +428,18 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 		cache = diskbuffer.New(block.opts.bufferOptions...)
 		raw = &stickyReader{r: io.TeeReader(block.payload, io.MultiWriter(cache, block.blockDigest))}
 	}
+	// Tee only the stored body, before the decoder consumes any framing.
+	var framed *digest
+	if (block.opts.legacyChunkedDigest || block.opts.fixLegacyChunkedDigest) &&
+		!block.truncated && !wf.Has(WarcSegmentNumber) && !wf.Has(WarcSegmentOriginID) && !wf.Has(WarcSegmentTotalLength) &&
+		!wf.hasDuplicate(WarcPayloadDigest) && block.payloadDigest.hash != "" && wf.Get(WarcType) != "continuation" {
+		var err error
+		framed, err = newDigest(wf.Get(WarcPayloadDigest), block.payloadDigest.encoding)
+		if err != nil {
+			return err
+		}
+		raw = io.TeeReader(raw, framed)
+	}
 	decoder := newChunkedEntity(raw, block.truncated)
 	n, framingErr := io.Copy(block.payloadDigest, decoder)
 	block.decodedLength = n
@@ -454,6 +467,7 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 		block.payloadDigestErr = fmt.Errorf("cannot determine chunked payload digest: %w", framingErr)
 		return nil
 	}
+	block.legacyMatch = framed != nil && framed.validate() == nil
 	block.payloadDigestString = block.payloadDigest.format()
 	return nil
 }

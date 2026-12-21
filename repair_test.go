@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -203,5 +204,46 @@ func TestOrderedLengthAndAmbiguousDigests(t *testing.T) {
 		if (count == 1) != add {
 			t.Fatal(issues)
 		}
+	}
+}
+
+func TestLegacyReaderSpillsOnce(t *testing.T) {
+	const chunks = "5\r\nhello\r\n0\r\n\r\n"
+	block := legacyHead + "\r\n" + chunks
+	h := repairHeader("response", ApplicationHttp, len(block))
+	h.Add(WarcPayloadDigest, repairDigest(chunks))
+	var input strings.Builder
+	input.WriteString("WARC/1.1\r\n")
+	if _, err := h.Write(&input); err != nil {
+		t.Fatal(err)
+	}
+	input.WriteString("\r\n" + block + "\r\n\r\n")
+	dir := t.TempDir()
+	reader, err := NewReader(strings.NewReader(input.String()), ReaderConfig{}, WithRawBlockFallback(), WithFixLegacyChunkedDigest(true), WithBufferMaxMemBytes(1), WithBufferTmpDir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var out strings.Builder
+	for rec, err := range reader.Records() {
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 1 {
+			t.Fatalf("spilled files %v, %v", files, err)
+		}
+		if _, err := WriteRecord(&out, rec.WarcRecord); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.String() != strings.Replace(input.String(), repairDigest(chunks), repairDigest("hello"), 1) {
+		t.Fatal(out.String())
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("leaked files %v, %v", files, err)
 	}
 }

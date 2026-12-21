@@ -43,6 +43,8 @@ type warcRecordOptions struct {
 	addMissingDigest         bool
 	fixContentLength         bool
 	fixDigest                bool
+	legacyChunkedDigest      bool
+	fixLegacyChunkedDigest   bool
 	fixSyntaxErrors          bool
 	fixWarcFieldsBlockErrors bool
 	defaultDigestAlgorithm   string
@@ -400,4 +402,17 @@ func WithUrlParserOptions(opts ...url.ParserOption) WarcRecordOption {
 	return func(o *warcRecordOptions) {
 		o.urlParserOptions = append(o.urlParserOptions, opts...)
 	}
+}
+
+// WithLegacyChunkedDigest identifies historical payload digests over a complete
+// chunked HTTP body, including framing. It does not change the entity digest
+// or the stored label. See [LegacyChunkedDigestError].
+func WithLegacyChunkedDigest(enabled bool) WarcRecordOption {
+	return func(o *warcRecordOptions) { o.legacyChunkedDigest = enabled }
+}
+
+// WithFixLegacyChunkedDigest enables recognition and, under ErrWarn, corrects
+// only verified legacy labels. WithFixDigest(true) still repairs other digests.
+func WithFixLegacyChunkedDigest(enabled bool) WarcRecordOption {
+	return func(o *warcRecordOptions) { o.fixLegacyChunkedDigest = enabled }
 }
