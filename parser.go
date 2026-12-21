@@ -143,7 +143,7 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 	}
 	if bytes.Equal(buf, crlfcrlf) {
 		_, _ = r.Discard(4)
-	} else if u.opts.headerOnly {
+	} else {
 		vErr = fmt.Errorf("invalid end of record marker. Expected %q, was %q", crlfcrlf, buf)
 	}
 	if vErr != nil {
