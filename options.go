@@ -339,8 +339,10 @@ func WithHeaderOnly() WarcRecordOption {
 // WithNoValidation sets the parser to do as little validation as possible.
 //
 // This option is for parsing as fast as possible and being as lenient as possible.
-// Full reads still buffer the block until the record is closed. Use [WithHeaderOnly]
-// to discard content when only headers and positions are needed.
+// Full reads still buffer the block until the record is closed. For streamed
+// generic blocks, hashing is deferred until [Block.BlockDigest] is called
+// unless digest generation is requested. Use [WithHeaderOnly] to discard
+// content when only headers and positions are needed.
 //
 // Settings implied by this option are:
 //

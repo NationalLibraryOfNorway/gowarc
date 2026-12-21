@@ -33,6 +33,8 @@ import (
 type Block interface {
 	// RawBytes returns the bytes of the Block
 	RawBytes() (io.Reader, error)
+	// BlockDigest returns the computed digest. If a deferred read of a cached
+	// block fails, it returns an empty string and a later call can retry.
 	BlockDigest() string
 	Size() int64
 	IsCached() bool
@@ -65,6 +67,7 @@ func newGenericBlock(opts *warcRecordOptions, r io.Reader, d *digest) *genericBl
 
 type genericBlock struct {
 	rawBytes          io.Reader
+	lazyBuffer        diskbuffer.Buffer // Aliases rawBytes when hashing is deferred.
 	blockDigestString string
 	opts              *warcRecordOptions
 	blockDigest       *digest
@@ -85,17 +88,26 @@ func (block *genericBlock) Cache() error {
 		return nil
 	}
 
-	r, err := block.RawBytes()
-	if err != nil {
-		return err
+	r := block.rawBytes
+	lazy := block.opts.errSpec == ErrIgnore && !block.opts.addMissingDigest &&
+		block.filterReader == nil && block.resourceDigest == nil
+	if !lazy {
+		var err error
+		r, err = block.RawBytes()
+		if err != nil {
+			return err
+		}
 	}
-
 	buf := diskbuffer.New(block.opts.bufferOptions...)
-	_, err = buf.ReadFrom(r)
+	_, err := buf.ReadFrom(r)
 	if c, ok := block.rawBytes.(io.Closer); ok {
 		_ = c.Close()
 	}
-	block.blockDigestString = block.blockDigest.format()
+	if lazy {
+		block.lazyBuffer = buf
+	} else {
+		block.blockDigestString = block.blockDigest.format()
+	}
 	block.rawBytes = buf
 	return err
 }
@@ -116,6 +128,9 @@ func (block *genericBlock) digestReader() *digestFilterReader {
 }
 
 func (block *genericBlock) RawBytes() (io.Reader, error) {
+	if buf := block.lazyBuffer; buf != nil {
+		return io.NewSectionReader(buf, 0, buf.Size()), nil
+	}
 	if block.filterReader == nil {
 		block.filterReader = block.digestReader()
 		return block.filterReader, nil
@@ -137,16 +152,29 @@ func (block *genericBlock) RawBytes() (io.Reader, error) {
 
 func (block *genericBlock) BlockDigest() string {
 	if block.blockDigestString == "" {
-		if block.filterReader == nil {
-			block.filterReader = block.digestReader()
+		if buf := block.lazyBuffer; buf != nil {
+			size := buf.Size()
+			n, err := io.Copy(block.blockDigest, io.NewSectionReader(buf, 0, size))
+			if err != nil || n != size {
+				block.blockDigest.Reset()
+				block.blockDigest.count = 0
+				return ""
+			}
+		} else {
+			if block.filterReader == nil {
+				block.filterReader = block.digestReader()
+			}
+			_, _ = io.Copy(io.Discard, block.filterReader)
 		}
-		_, _ = io.Copy(io.Discard, block.filterReader)
 		block.blockDigestString = block.blockDigest.format()
 	}
 	return block.blockDigestString
 }
 
 func (block *genericBlock) Size() int64 {
+	if buf := block.lazyBuffer; buf != nil {
+		return buf.Size()
+	}
 	block.BlockDigest()
 	return block.blockDigest.count
 }

@@ -364,3 +364,110 @@ func Test_genericBlock_RawBytes_SeekError(t *testing.T) {
 		t.Errorf("err.Error() = %v, want to contain %v", got, want)
 	}
 }
+
+func TestDeferredBlockDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  string
+		limit int64
+	}{
+		{"empty", "", 1},
+		{"memory", "hello", 1024},
+		{"spill", strings.Repeat("abc", 32768), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := int64(len(tc.body))
+			wire := headerOnlyWire("resource", "text/plain", fmt.Sprintf("Content-Length: %d\r\n", size), tc.body) + "\r\n\r\n"
+			rec := readDigestRecord(t, wire, WithNoValidation(), WithBufferMaxMemBytes(tc.limit))
+			block := rec.Block().(*genericBlock)
+			if got := block.Size(); got != size {
+				t.Fatalf("size %d, want %d", got, size)
+			}
+			raw, err := block.RawBytes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix := make([]byte, min(size, 2))
+			if _, err := io.ReadFull(raw, prefix); err != nil {
+				t.Fatal(err)
+			}
+			checkRaw(t, rec, tc.body)
+			var out strings.Builder
+			if _, err := WriteRecord(&out, rec); err != nil || out.String() != wire {
+				t.Fatalf("round trip produced %d bytes, want %d identical bytes, error %v", out.Len(), len(wire), err)
+			}
+			if block.blockDigest.count != 0 || block.blockDigestString != "" {
+				t.Fatal("block hashed before the first digest request")
+			}
+			want := repairDigest(tc.body)
+			for range 2 {
+				if got := block.BlockDigest(); got != want || block.blockDigest.count != size {
+					t.Fatalf("digest %q over %d bytes, want %q over %d bytes", got, block.blockDigest.count, want, size)
+				}
+			}
+			rest, err := io.ReadAll(raw)
+			if err != nil || string(prefix)+string(rest) != tc.body {
+				t.Fatalf("outstanding raw reader lost its position, error %v", err)
+			}
+			checkRaw(t, rec, tc.body)
+		})
+	}
+}
+
+func readDigestRecord(t *testing.T, wire string, opts ...WarcRecordOption) WarcRecord {
+	t.Helper()
+	reader, err := NewReader(strings.NewReader(wire), ReaderConfig{}, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { checkClose(t, reader) })
+	rec, err := reader.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { checkClose(t, rec) })
+	return rec.WarcRecord
+}
+
+type failingDigestBuffer struct {
+	diskbuffer.Buffer
+	err error
+}
+
+func (b failingDigestBuffer) ReadAt(p []byte, off int64) (int, error) {
+	n, _ := b.Buffer.ReadAt(p[:min(1, len(p))], off)
+	return n, b.err
+}
+
+func TestDeferredBlockDigestRetry(t *testing.T) {
+	rec := readDigestRecord(t, framingRecord(), WithSpecViolationPolicy(ErrIgnore))
+	block := rec.Block().(*genericBlock)
+	buf := block.lazyBuffer
+	if buf == nil {
+		t.Fatal("expected deferred hashing")
+	}
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF} {
+		block.lazyBuffer = failingDigestBuffer{buf, err}
+		if got := block.BlockDigest(); got != "" || block.blockDigest.count != 0 {
+			t.Fatalf("partial read with %v returned %q, retained %d bytes", err, got, block.blockDigest.count)
+		}
+	}
+	block.lazyBuffer = buf
+	if got, want := block.BlockDigest(), repairDigest("block"); got != want {
+		t.Fatalf("retry got %q, want %q", got, want)
+	}
+}
+
+func TestDeferredBlockDigestOptions(t *testing.T) {
+	rec := readDigestRecord(t, framingRecord(), WithNoValidation(), WithDefaultDigestAlgorithm("sha1"), WithDefaultDigestEncoding(Base64))
+	if got, want := rec.Block().BlockDigest(), "sha1:AhS0s1XRHKjyzkWpaMJkZRvfv4M="; got != want {
+		t.Errorf("digest %q, want %q", got, want)
+	}
+	for _, opts := range [][]WarcRecordOption{nil, {WithStrictValidation()}, {WithNoValidation(), WithAddMissingDigest(true)}} {
+		rec := readDigestRecord(t, framingRecord(), opts...)
+		block := rec.Block().(*genericBlock)
+		if block.lazyBuffer != nil || block.blockDigestString != repairDigest("block") {
+			t.Errorf("expected eager digest, got %q", block.blockDigestString)
+		}
+	}
+}

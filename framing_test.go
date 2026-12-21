@@ -407,3 +407,51 @@ func BenchmarkReaderBuffering(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkUnvalidatedBlock(b *testing.B) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		body := strings.Repeat("x", size)
+		wire := headerOnlyWire("resource", "text/plain", fmt.Sprintf("Content-Length: %d\r\n", size), body) + "\r\n\r\n"
+		want := repairDigest(body)
+		for _, storage := range []string{"mem", "spill"} {
+			limit := int64(1 << 20)
+			if storage == "spill" {
+				limit = 1
+			}
+			opts := []WarcRecordOption{WithNoValidation(), WithBufferMaxMemBytes(limit)}
+			for _, op := range []string{"read", "write", "digest"} {
+				b.Run(fmt.Sprintf("%dK/%s/%s", size>>10, storage, op), func(b *testing.B) {
+					b.ReportAllocs()
+					b.SetBytes(int64(len(wire)))
+					for b.Loop() {
+						r, err := NewReader(strings.NewReader(wire), ReaderConfig{}, opts...)
+						if err != nil {
+							b.Fatal(err)
+						}
+						rec, err := r.Next()
+						if err != nil {
+							b.Fatal(err)
+						}
+						switch op {
+						case "write":
+							n, err := WriteRecord(io.Discard, rec.WarcRecord)
+							if err != nil || n != int64(len(wire)) {
+								b.Fatal(n, err)
+							}
+						case "digest":
+							if got := rec.WarcRecord.Block().BlockDigest(); got != want {
+								b.Fatalf("digest %q, want %q", got, want)
+							}
+						}
+						if err := rec.Close(); err != nil {
+							b.Fatal(err)
+						}
+						if err := r.Close(); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
