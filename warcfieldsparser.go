@@ -149,7 +149,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 
 	// Strict CRLF check (only when we actually got '\n')
 	if checkCRLF && p.Options.errSyntax > ErrIgnore && (len(line) < 2 || line[len(line)-2] != '\r') {
-		err = newSyntaxErrorAtLine("missing carriage return", p.lineNumber)
+		err = &SyntaxError{Msg: missingCR, Line: p.lineNumber, Normalized: true}
 		if p.Options.errSyntax == ErrFail {
 			line = bytes.Trim(line, sphtcrlf)
 			return line, 0, err
@@ -384,4 +384,13 @@ func isFatalReadErr(err error) bool {
 
 	var cie flate.CorruptInputError
 	return errors.As(err, &cie)
+}
+
+const missingCR = "missing carriage return"
+
+// Only line endings are guaranteed to be restored on serialization.
+// A discarded malformed header must still be reported as unresolved.
+func isLineEndingError(err error) bool {
+	e, ok := err.(*SyntaxError)
+	return ok && e.Normalized
 }

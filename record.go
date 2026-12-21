@@ -99,7 +99,7 @@ type WarcRecord interface {
 
 	// ValidateDigest validates block and payload digests if present.
 	//
-	// If option FixDigest is set, an invalid or missing digest will be corrected in the header.
+	// If option FixDigest is set, an invalid digest will be corrected in the header.
 	// Digest validation requires the whole content block to be read. As a side effect the
 	// Content-Length field is also validated, and if option FixContentLength is set, a wrong
 	// content length will be corrected in the header.
@@ -539,13 +539,20 @@ func (wr *warcRecord) parseContent(reader io.Reader) (validation []error, err er
 		}
 	}
 
-	wr.block = newGenericBlock(wr.opts, reader, blockDigest)
+	generic := newGenericBlock(wr.opts, reader, blockDigest)
+	if wr.recordType == Resource && (wr.opts.addMissingDigest || wr.headers.Has(WarcPayloadDigest) && wr.opts.errSpec > ErrIgnore) {
+		generic.resourceDigest = payloadDigest
+		if payloadDigest.name == blockDigest.name {
+			payloadDigest.Hash = blockDigest.Hash
+		}
+	}
+	wr.block = generic
 	return
 }
 
 // ValidateDigest validates block and payload digests if present.
 //
-// If option FixDigest is set, an invalid or missing digest will be corrected in the header.
+// If option FixDigest is set, an invalid digest will be corrected in the header.
 // Digest validation requires the whole content block to be read. As a side effect the
 // Content-Length field is also validated, and if option FixContentLength is set, a wrong
 // content length will be corrected in the header.
@@ -577,9 +584,11 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 			clErr := &ContentLengthError{Expected: headerLen, Actual: wr.block.Size()}
 			switch wr.opts.errSpec {
 			case ErrWarn:
-				validation = append(validation, clErr)
-				if wr.opts.fixContentLength {
+				if wr.opts.fixContentLength && !wr.headers.hasDuplicate(ContentLength) {
+					validation = append(validation, wr.opts.finding(correction(RepairContentLength, clErr, ContentLength, wr.headers.Get(ContentLength), size)))
 					wr.WarcHeader().Set(ContentLength, size)
+				} else {
+					validation = append(validation, clErr)
 				}
 			case ErrFail:
 				return nil, clErr
@@ -592,9 +601,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 	switch v := wr.Block().(type) {
 	case *genericBlock:
 		blockDigest = v.blockDigest
-		if wr.recordType == Resource && !wr.rawFallback {
-			payloadDigest = blockDigest
-		}
+		payloadDigest = v.resourceDigest
 	case *httpRequestBlock:
 		blockDigest = v.blockDigest
 		payloadDigest = v.payloadDigest
@@ -612,20 +619,22 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 	if blockDigest != nil {
 		if blockDigest.hash == "" {
 			// Missing digest header is allowed, so skip validation. But if addMissingDigest option is set, a header will be added.
-			if wr.opts.addMissingDigest {
-				wr.WarcHeader().Set(WarcBlockDigest, blockDigest.format())
+			if wr.opts.addMissingDigest && !wr.headers.Has(WarcBlockDigest) {
+				validation = wr.addDigest(WarcBlockDigest, blockDigest.format(), validation)
 			}
 		} else if wr.opts.errSpec > ErrIgnore {
 			if err := blockDigest.validate(); err != nil {
 				switch wr.opts.errSpec {
 				case ErrIgnore:
 				case ErrWarn:
-					validation = append(validation, fmt.Errorf("block: %w", err))
-					if wr.opts.fixDigest {
+					finding := fmt.Errorf("block: %w", err)
+					if wr.opts.fixDigest && !wr.headers.hasDuplicate(WarcBlockDigest) {
 						// Digest validation failed. But if fixDigest option is set, the calculated digest will be set.
 						blockDigest.updateDigest()
-						wr.WarcHeader().Set(WarcBlockDigest, blockDigest.format())
+						finding = wr.opts.finding(correction(RepairIncorrectDigests, finding, WarcBlockDigest, wr.headers.Get(WarcBlockDigest), blockDigest.format()))
+						wr.headers.Set(WarcBlockDigest, blockDigest.format())
 					}
+					validation = append(validation, finding)
 				case ErrFail:
 					return nil, fmt.Errorf("block: %w", err)
 				}
@@ -655,20 +664,21 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 	if payloadDigest != nil {
 		if payloadDigest.hash == "" {
 			// Missing digest header is allowed, so skip validation. But if addMissingDigest option is set, a header will be added.
-			if wr.opts.addMissingDigest {
-				wr.WarcHeader().Set(WarcPayloadDigest, payloadDigest.format())
+			if wr.opts.addMissingDigest && !wr.headers.Has(WarcPayloadDigest) {
+				validation = wr.addDigest(WarcPayloadDigest, payloadDigest.format(), validation)
 			}
 		} else if wr.opts.errSpec > ErrIgnore {
 			if err := payloadDigest.validate(); err != nil {
 				switch wr.opts.errSpec {
 				case ErrIgnore:
 				case ErrWarn:
-					validation = append(validation, fmt.Errorf("payload: %w", err))
-					// Digest validation failed. But if fixDigest option is set, the calculated digest will be set.
-					if wr.opts.fixDigest {
+					finding := fmt.Errorf("payload: %w", err)
+					if wr.opts.fixDigest && !wr.headers.hasDuplicate(WarcPayloadDigest) {
 						payloadDigest.updateDigest()
-						wr.WarcHeader().Set(WarcPayloadDigest, payloadDigest.format())
+						finding = wr.opts.finding(correction(RepairIncorrectDigests, finding, WarcPayloadDigest, wr.headers.Get(WarcPayloadDigest), payloadDigest.format()))
+						wr.headers.Set(WarcPayloadDigest, payloadDigest.format())
 					}
+					validation = append(validation, finding)
 				case ErrFail:
 					return nil, fmt.Errorf("payload: %w", err)
 				}

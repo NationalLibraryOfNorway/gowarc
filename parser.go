@@ -74,11 +74,17 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 			fmt.Sprintf("missing carriage return on line %q", bytes.TrimSpace(buf)),
 			lineNumber,
 		)
+		sErr.Normalized = true
 		if u.opts.errSyntax == ErrFail {
 			err = sErr
 			return
 		}
-		validation = append(validation, sErr)
+		if u.opts.fixSyntaxErrors && u.opts.reportRepairs {
+			// The version line is always serialized with CRLF.
+			validation = append(validation, correction(RepairSyntax, sErr, "", "", ""))
+		} else {
+			validation = append(validation, sErr)
+		}
 	}
 
 	// Parse WARC header
@@ -86,6 +92,13 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 	var wf *WarcFields
 	var parseValidation []error
 	wf, parseValidation, err = u.warcFieldsParser.Parse(r)
+	for i, finding := range parseValidation {
+		if isLineEndingError(finding) {
+			if u.opts.fixSyntaxErrors && u.opts.reportRepairs {
+				parseValidation[i] = correction(RepairSyntax, finding, "", "", "")
+			}
+		}
+	}
 	validation = append(validation, parseValidation...)
 	if err != nil {
 		return

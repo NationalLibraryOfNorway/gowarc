@@ -35,6 +35,8 @@ type warcRecordOptions struct {
 	rawBlockFallback         bool
 	explicitSkip             bool
 	partialRecords           bool
+	reportRepairs            bool
+	keepUnknownDigests       bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
 	addMissingContentLength  bool
@@ -180,7 +182,8 @@ func WithRecordIdFunc(recordIdFunc func() (string, error)) WarcRecordOption {
 // WithAddMissingContentLength sets if missing Content-Length header should be calculated.
 //
 // When creating records with [NewRecordBuilder], missing Content-Length is always set.
-// This option primarily affects parsing/unmarshalling behavior.
+// With NewRecordBuilderFromHeader this option uses the independently supplied
+// block size. A stream reader still needs the length to locate the block.
 //
 // defaults to false
 func WithAddMissingContentLength(addMissingContentLength bool) WarcRecordOption {

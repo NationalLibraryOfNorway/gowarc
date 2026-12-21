@@ -101,6 +101,17 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 				if opts.errSpec == ErrFail {
 					return rt, validation, err
 				}
+				if field.name == WarcRecordID && opts.addMissingRecordId {
+					id, idErr := opts.recordIdFunc()
+					if idErr != nil {
+						return rt, validation, idErr
+					}
+					wf.SetId(WarcRecordID, id)
+					if !wf.Has(WarcRecordID) {
+						return rt, validation, err
+					}
+					err = opts.finding(correction(RepairMissingRecordID, err, WarcRecordID, "", wf.Get(WarcRecordID)))
+				}
 				validation = append(validation, err)
 			}
 		}
@@ -183,7 +194,9 @@ var requiredFields = []struct {
 }
 
 func missingHeaderField(name string) error {
-	return newHeaderFieldErrorf("", "missing required field: %s", name)
+	e := newHeaderFieldErrorf("", "missing required field: %s", name)
+	e.Missing = name
+	return e
 }
 
 type fieldDef struct {
@@ -421,6 +434,11 @@ var (
 		if shouldValidate, err := checkLegal(opts, name, version, recordType, def); err != nil {
 			return "", err
 		} else if shouldValidate {
+			if opts.keepUnknownDigests {
+				if _, err := newDigest(value, opts.defaultDigestEncoding); err != nil {
+					return "", err
+				}
+			}
 			algorithm, digest, ok := strings.Cut(value, ":")
 			// Retain support for the library's padded Base32 and Base64 encodings.
 			digest = strings.ReplaceAll(strings.TrimRight(digest, "="), "/", "A")

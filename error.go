@@ -75,6 +75,7 @@ var (
 // HeaderFieldError is used for violations of WARC header specification.
 // Use [errors.As] to extract the field name and message programmatically.
 type HeaderFieldError struct {
+	Missing string // Name of an absent required field, if any.
 	// FieldName is the WARC header field that caused the error (e.g. "WARC-Date").
 	// May be empty for structural errors like missing required fields.
 	FieldName string
@@ -111,6 +112,8 @@ func (e *SkippedBytesError) Error() string {
 // SyntaxError is used for syntactical errors like wrong line endings.
 // Use [errors.As] to extract position information and wrapped cause programmatically.
 type SyntaxError struct {
+	// Normalized indicates a line ending restored by WARC header serialization.
+	Normalized bool
 	// Msg describes the syntax violation.
 	Msg string
 	// Line is the 1-based line number where the error occurred, or 0 if unknown.
@@ -184,3 +187,18 @@ type ContentLengthError struct {
 func (e *ContentLengthError) Error() string {
 	return fmt.Sprintf("content length mismatch: header %d, actual %d", e.Expected, e.Actual)
 }
+
+// RepairedError reports a correction applied to the record. Callers must
+// still check other findings and the result of writing the record.
+type RepairedError struct {
+	Err                        error
+	Category                   RepairCategory
+	Field, Original, Corrected string
+	Dependent                  bool
+	TriggeredBy                RepairCategory
+	// PreExisting describes a mismatch detected against the bytes before a dependent edit.
+	PreExisting error
+}
+
+func (e *RepairedError) Error() string { return e.Err.Error() }
+func (e *RepairedError) Unwrap() error { return e.Err }
