@@ -201,9 +201,9 @@ func (record *warcRecord) readBlock(r io.Reader) (validation []error, err error)
 		return validation, err
 	}
 
-	// Preserve HTTP bodies before advancing the shared stream, even when
-	// validation is disabled.
-	if _, ok := record.block.(HttpBlock); ok && content.N() < length {
+	// Keep the block readable after advancing the shared stream, even when
+	// digest validation skipped caching.
+	if !record.block.IsCached() {
 		if err := record.block.Cache(); err != nil {
 			return validation, err
 		}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -258,6 +260,101 @@ func TestFramingDiagnostics(t *testing.T) {
 	}
 }
 
+func TestReaderPreservesBlocksWithoutValidation(t *testing.T) {
+	const httpBody = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+	first := framingRecord()
+	second := headerOnlyWire("response", ApplicationHttp, fmt.Sprintf("Content-Length: %d\r\n", len(httpBody)), httpBody) + "\r\n\r\n"
+	empty := headerOnlyWire("resource", "text/plain", "Content-Length: 0\r\n", "") + "\r\n\r\n"
+	plain := first + second + empty
+	for _, tc := range []struct {
+		name, input string
+		mode        ReadMode
+		opt         WarcRecordOption
+	}{
+		{"plain", plain, RecordAligned, WithNoValidation()},
+		{"ignore-spec", plain, RecordAligned, WithSpecViolationPolicy(ErrIgnore)},
+		{"aligned", string(gzipMembers(t, first, second, empty)), RecordAligned, WithNoValidation()},
+		{"sequential", string(gzipMembers(t, plain)), Sequential, WithNoValidation()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewReader(strings.NewReader(tc.input), ReaderConfig{Mode: tc.mode}, tc.opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, r)
+			var records []Record
+			for rec, err := range r.Records() {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, rec)
+				if len(records) == 0 {
+					var out strings.Builder
+					if _, err := WriteRecord(&out, rec.WarcRecord); err != nil || out.String() != first {
+						t.Errorf("immediate round trip got %q, error %v, want %q", out.String(), err, first)
+					}
+				}
+				records = append(records, rec)
+			}
+			if len(records) != 3 {
+				t.Fatalf("got %d records, want 3", len(records))
+			}
+			for i, want := range []string{"block", httpBody, ""} {
+				checkRaw(t, records[i].WarcRecord, want)
+			}
+		})
+	}
+}
+
+func TestReaderBufferWithoutValidation(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	for _, tc := range []struct {
+		name, tmp           string
+		headerOnly, wantErr bool
+	}{
+		{"spill", dir, false, false},
+		{"failure", missing, false, true},
+		{"headers", missing, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []WarcRecordOption{WithNoValidation(), WithBufferMaxMemBytes(1), WithBufferTmpDir(tc.tmp)}
+			if tc.headerOnly {
+				opts = append(opts, WithHeaderOnly())
+			}
+			r, err := NewReader(strings.NewReader(framingRecord()), ReaderConfig{}, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, r)
+			rec, err := r.Next()
+			if tc.wantErr {
+				if !errors.Is(err, os.ErrNotExist) || rec.WarcRecord != nil {
+					t.Fatalf("got %v, %v, want missing directory error", rec, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, rec)
+			if tc.headerOnly {
+				if rec.WarcRecord.Block() != nil {
+					t.Fatal("unexpected block")
+				}
+				return
+			}
+			checkRaw(t, rec.WarcRecord, "block")
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+				t.Fatalf("spill files %v, error %v", files, err)
+			}
+		})
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("files after close %v, error %v", files, err)
+		}
+	}
+}
+
 func TestPaddedContentLength(t *testing.T) {
 	for _, policy := range []ErrorPolicy{ErrWarn, ErrFail} {
 		wire := strings.Replace(framingRecord(), "Length: 5", "Length: 005", 1)
@@ -275,5 +372,38 @@ func TestPaddedContentLength(t *testing.T) {
 			checkClose(t, rec)
 		}
 		checkClose(t, r)
+	}
+}
+
+func BenchmarkReaderBuffering(b *testing.B) {
+	body := strings.Repeat("x", 64<<10)
+	wire := headerOnlyWire("resource", "text/plain", fmt.Sprintf("Content-Length: %d\r\n", len(body)), body) + "\r\n\r\n"
+	for _, limit := range []int64{1 << 20, 1} {
+		for _, tc := range []struct {
+			name string
+			opts []WarcRecordOption
+		}{
+			{"default", nil},
+			{"disabled", []WarcRecordOption{WithNoValidation()}},
+			{"headers", []WarcRecordOption{WithNoValidation(), WithHeaderOnly()}},
+		} {
+			b.Run(fmt.Sprintf("%s/limit=%d", tc.name, limit), func(b *testing.B) {
+				opts := append(tc.opts, WithBufferMaxMemBytes(limit))
+				b.SetBytes(int64(len(wire)))
+				b.ReportAllocs()
+				for b.Loop() {
+					r, err := NewReader(strings.NewReader(wire), ReaderConfig{}, opts...)
+					if err != nil {
+						b.Fatal(err)
+					}
+					rec, err := r.Next()
+					if err != nil {
+						b.Fatal(err)
+					}
+					checkClose(b, rec)
+					checkClose(b, r)
+				}
+			})
+		}
 	}
 }

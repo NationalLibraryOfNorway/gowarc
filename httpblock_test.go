@@ -1155,80 +1155,34 @@ func Test_httpResponseBlock_PayloadBytes_SeekError(t *testing.T) {
 	}
 }
 
-func Test_httpResponseBlock_Write_RawBytesError(t *testing.T) {
-	// Exercise httpResponseBlock.Write when RawBytes() fails (uncached, re-accessed block).
-	// Use the Unmarshaler with a non-seekable reader to get an uncached block.
-	rawWARC := "WARC/1.1\r\n" +
-		"WARC-Type: response\r\n" +
-		"WARC-Target-URI: http://example.com\r\n" +
-		"WARC-Date: 2016-09-19T18:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:fff0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"Content-Type: application/http;msgtype=response\r\n" +
-		"Content-Length: 42\r\n" +
-		"\r\n" +
-		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest" +
-		"\r\n\r\n"
-
-	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+// Parse directly because a full archive read caches the block before returning.
+func uncachedHTTPRecord(t *testing.T, typ RecordType) *warcRecord {
+	t.Helper()
+	raw := "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest"
+	if typ == Request {
+		raw = "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n"
 	}
-	defer func() { _ = rec.Close() }()
-
-	block := rec.Block().(PayloadBlock)
-
-	// Consume the payload — since the underlying reader is not seekable, this makes it non-reaccesible
-	r, err := block.PayloadBytes()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	rec := &warcRecord{opts: newOptions(), version: V1_1, recordType: typ, headers: repairHeader(typ.String(), ApplicationHttp, len(raw))}
+	if _, err := rec.parseBlock(strings.NewReader(raw)); err != nil {
+		t.Fatal(err)
 	}
-	_, _ = io.ReadAll(r)
-
-	// Now RawBytes() should fail because the block is not cached
-	_, err = block.RawBytes()
-	if err == nil {
-		t.Errorf("err: expected an error")
-	}
+	t.Cleanup(func() { checkClose(t, rec.Block()) })
+	return rec
 }
 
-func Test_httpRequestBlock_Write_RawBytesError(t *testing.T) {
-	// Exercise httpRequestBlock.Write when RawBytes() fails (uncached, re-accessed block).
-	rawWARC := "WARC/1.1\r\n" +
-		"WARC-Type: request\r\n" +
-		"WARC-Target-URI: http://example.com\r\n" +
-		"WARC-Date: 2016-09-19T18:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:fff0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"Content-Type: application/http;msgtype=request\r\n" +
-		"Content-Length: 37\r\n" +
-		"\r\n" +
-		"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n" +
-		"\r\n\r\n"
-
-	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
+func TestHTTPBlockRawBytesAfterPayloadRead(t *testing.T) {
+	for _, typ := range []RecordType{Request, Response} {
+		block := uncachedHTTPRecord(t, typ).Block().(PayloadBlock)
+		r, err := block.PayloadBytes()
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-
-	block := rec.Block().(PayloadBlock)
-
-	// Consume the payload
-	r, err := block.PayloadBytes()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	_, _ = io.ReadAll(r)
-
-	// RawBytes() should fail because the block is not cached
-	_, err = block.RawBytes()
-	if err == nil {
-		t.Errorf("err: expected an error")
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := block.RawBytes(); !errors.Is(err, errContentReAccessed) {
+			t.Errorf("%v RawBytes: got %v, want errContentReAccessed", typ, err)
+		}
 	}
 }
 
