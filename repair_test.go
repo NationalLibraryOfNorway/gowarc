@@ -247,3 +247,38 @@ func TestLegacyReaderSpillsOnce(t *testing.T) {
 		t.Fatalf("leaked files %v, %v", files, err)
 	}
 }
+
+func TestContentLengthRepairGuards(t *testing.T) {
+	for _, tc := range []struct {
+		value     string
+		duplicate bool
+		want      string
+	}{
+		{"005", false, "005"},
+		{"006", false, "5"},
+		{"+5", false, "5"},
+		{"invalid", false, "5"},
+		{"9223372036854775808", false, "5"},
+		{"006", true, "006"},
+	} {
+		h := repairHeader("resource", "text/plain", 5)
+		h.Add(WarcRecordID, "<urn:example:record>")
+		h.Set(ContentLength, tc.value)
+		if tc.duplicate {
+			h.Add(ContentLength, "5")
+		}
+		rec, findings := rebuildForTest(t, h, "block", WithFixContentLength(true), WithRepairReporting())
+		fields := rec.WarcHeader()
+		if fields.Get(ContentLength) != tc.want || fields.hasDuplicate(ContentLength) != tc.duplicate {
+			t.Errorf("input %v: got %v, want length %q", h, fields, tc.want)
+		}
+		repaired := slices.ContainsFunc(findings, func(err error) bool {
+			var action *RepairedError
+			return errors.As(err, &action) && action.Category == RepairContentLength
+		})
+		if repaired != (tc.value != tc.want) {
+			t.Errorf("input %v: unexpected repairs %v", h, findings)
+		}
+		checkClose(t, rec)
+	}
+}

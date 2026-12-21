@@ -578,14 +578,20 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 		}
 		wr.Block().BlockDigest()
 
-		size := strconv.FormatInt(wr.block.Size(), 10)
-		if wr.WarcHeader().Has(ContentLength) && size != wr.headers.Get(ContentLength) {
-			headerLen, _ := wr.headers.GetInt64(ContentLength)
-			clErr := &ContentLengthError{Expected: headerLen, Actual: wr.block.Size()}
+		actual := wr.block.Size()
+		declared := wr.headers.Get(ContentLength)
+		headerLen, parseErr := parseHeaderDecimal(declared)
+		if (parseErr != nil || headerLen != actual) && wr.headers.Has(ContentLength) {
+			if parseErr != nil {
+				// Preserve the reported value for signed, invalid decimal fields.
+				headerLen, _ = wr.headers.GetInt64(ContentLength)
+			}
+			clErr := &ContentLengthError{Expected: headerLen, Actual: actual}
 			switch wr.opts.errSpec {
 			case ErrWarn:
 				if wr.opts.fixContentLength && !wr.headers.hasDuplicate(ContentLength) {
-					validation = append(validation, wr.opts.finding(correction(RepairContentLength, clErr, ContentLength, wr.headers.Get(ContentLength), size)))
+					size := strconv.FormatInt(actual, 10)
+					validation = append(validation, wr.opts.finding(correction(RepairContentLength, clErr, ContentLength, declared, size)))
 					wr.WarcHeader().Set(ContentLength, size)
 				} else {
 					validation = append(validation, clErr)
