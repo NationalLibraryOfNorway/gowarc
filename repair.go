@@ -4,7 +4,10 @@
 package gowarc
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"strconv"
 )
 
 // RepairCategory identifies a supported correction independently of its message.
@@ -43,6 +46,64 @@ func (wr *warcRecord) addDigest(field, value string, validation []error) []error
 		validation = append(validation, correction(RepairMissingDigests, fmt.Errorf("added %s", field), field, "", value))
 	}
 	return validation
+}
+
+// Both supported block edits operate on complete non-payload bytes (fields or
+// an HTTP header ending at EOF). Stage all changes before touching the header.
+func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after []byte, cause *RepairedError) ([]error, error) {
+	if bytes.Equal(before, after) {
+		return nil, nil
+	}
+	var changes []*RepairedError
+	var findings []error
+	if len(before) != len(after) && h.Has(ContentLength) {
+		old, err := h.GetInt64(ContentLength)
+		if err != nil || h.hasDuplicate(ContentLength) {
+			return nil, errors.New("ambiguous block length")
+		}
+		if old != int64(len(after)) {
+			changes = append(changes, correction(RepairContentLength, &ContentLengthError{Expected: old, Actual: int64(len(after))}, ContentLength, h.Get(ContentLength), strconv.Itoa(len(after))))
+		}
+	}
+	if h.Has(WarcBlockDigest) {
+		if h.hasDuplicate(WarcBlockDigest) {
+			return nil, errors.New("ambiguous block digest")
+		}
+		original := h.Get(WarcBlockDigest)
+		probe, err := newDigest(original, d.encoding)
+		if err != nil {
+			return nil, err
+		}
+		if probe.hash == "" {
+			return nil, errors.New("missing block digest value")
+		}
+		_, _ = probe.Write(before)
+		prior := probe.validate()
+		if prior != nil {
+			if _, ok := prior.(*DigestError); !ok {
+				return nil, prior
+			}
+		}
+		probe.Reset()
+		_, _ = probe.Write(after)
+		if err := probe.validate(); err != nil {
+			c := correction(RepairIncorrectDigests, fmt.Errorf("block: %w", err), WarcBlockDigest, original, probe.format())
+			c.PreExisting = prior
+			changes = append(changes, c)
+			d.hash = d.encoding.encode(probe)
+		} else if prior != nil {
+			// The stored label already matches the repaired bytes. Keep evidence
+			// of the original mismatch without claiming a label replacement.
+			cause.PreExisting = prior
+		}
+	}
+	for _, c := range changes {
+		c.Dependent = true
+		c.TriggeredBy = cause.Category
+		h.Set(c.Field, c.Corrected)
+		findings = append(findings, o.finding(c))
+	}
+	return findings, nil
 }
 
 // WithPreserveUnsupportedDigests retains unknown digest labels under ErrWarn

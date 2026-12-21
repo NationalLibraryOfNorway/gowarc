@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +85,69 @@ func TestOrderedRepairOptions(t *testing.T) {
 			}
 			if actions != 1 {
 				t.Fatal(v)
+			}
+		})
+	}
+}
+
+func TestDependentBlockRepairs(t *testing.T) {
+	for _, limit := range []int64{1, 1 << 20} {
+		for _, kind := range []string{"metadata", "response"} {
+			before, after, media, option, trigger := "Foo: bar\n", "Foo: bar\r\n", ApplicationWarcFields, WithFixWarcFieldsBlockErrors(true), RepairWarcFields
+			if kind == "response" {
+				before = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"
+				after, media, option, trigger = before+"\r\n", ApplicationHttp, WithFixSyntaxErrors(true), RepairSyntax
+			}
+			for _, wrong := range []bool{true, false} {
+				h := repairHeader(kind, media, len(before))
+				initial := repairDigest(before)
+				if wrong {
+					initial = repairDigest("different")
+				}
+				h.Add(WarcBlockDigest, initial)
+				r, v := rebuildForTest(t, h, before, option, WithRawBlockFallback(), WithBufferMaxMemBytes(limit), WithRepairReporting())
+				defer checkClose(t, r)
+				raw, err := r.Block().RawBytes()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(raw)
+				fields := r.WarcHeader()
+				if err != nil || string(data) != after || fields.Get(ContentLength) != fmt.Sprint(len(after)) || fields.Get(WarcBlockDigest) != repairDigest(after) || fields.Has(WarcPayloadDigest) || fields.Has(WarcRecordID) {
+					t.Fatalf("%s %q %v %v", fields, data, v, err)
+				}
+				var changes int
+				for _, issue := range v {
+					c, ok := errors.AsType[*RepairedError](issue)
+					if !ok {
+						continue
+					}
+					changes++
+					if c.Dependent != (c.Category != trigger) || c.Dependent && c.TriggeredBy != trigger || (c.PreExisting != nil) != (wrong && c.Field == WarcBlockDigest) {
+						t.Fatalf("%+v", *c)
+					}
+				}
+				if changes != 3 {
+					t.Fatal(v)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkOrderedRepair(b *testing.B) {
+	body := "HTTP/1.1 200 OK\r\n\r\n" + strings.Repeat("a", 32768)
+	h := repairHeader("response", ApplicationHttp, len(body))
+	h.Add(WarcPayloadDigest, repairDigest("wrong"))
+	for _, general := range []bool{false, true} {
+		b.Run(fmt.Sprintf("general=%t", general), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				r, _ := rebuildForTest(b, h, body, WithRepairReporting(), WithFixDigest(true), WithAddMissingDigest(general), WithAddMissingRecordId(general), WithFixSyntaxErrors(general), WithFixContentLength(general), WithFixWarcFieldsBlockErrors(general))
+				if err := r.Close(); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
