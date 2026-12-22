@@ -33,6 +33,8 @@ var (
 )
 
 type warcfieldsParser struct {
+	// Track only findings that serialization can correct without losing fields.
+	lineEndings  map[*SyntaxError]bool
 	Options      *warcRecordOptions
 	lineNumber   int
 	decoder      mime.WordDecoder
@@ -149,7 +151,12 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 
 	// Strict CRLF check (only when we actually got '\n')
 	if checkCRLF && p.Options.errSyntax > ErrIgnore && (len(line) < 2 || line[len(line)-2] != '\r') {
-		err = &SyntaxError{Msg: missingCR, Line: p.lineNumber, Normalized: true}
+		issue := newSyntaxErrorAtLine("missing carriage return", p.lineNumber)
+		if p.lineEndings == nil {
+			p.lineEndings = make(map[*SyntaxError]bool)
+		}
+		p.lineEndings[issue] = true
+		err = issue
 		if p.Options.errSyntax == ErrFail {
 			line = bytes.Trim(line, sphtcrlf)
 			return line, 0, err
@@ -198,6 +205,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 // On fatal read errors, parsing stops immediately and the error is
 // returned.
 func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, validation []error, err error) {
+	p.lineEndings = nil
 	wf := WarcFields{}
 
 	for {
@@ -386,11 +394,7 @@ func isFatalReadErr(err error) bool {
 	return errors.As(err, &cie)
 }
 
-const missingCR = "missing carriage return"
-
-// Only line endings are guaranteed to be restored on serialization.
-// A discarded malformed header must still be reported as unresolved.
-func isLineEndingError(err error) bool {
+func (p *warcfieldsParser) isLineEndingError(err error) bool {
 	e, ok := err.(*SyntaxError)
-	return ok && e.Normalized
+	return ok && p.lineEndings[e]
 }

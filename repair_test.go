@@ -282,3 +282,16 @@ func TestContentLengthRepairGuards(t *testing.T) {
 		checkClose(t, rec)
 	}
 }
+
+func TestOrdinaryBuilderKeepsZeroRecordType(t *testing.T) {
+	b := NewRecordBuilder(0)
+	b.AddWarcHeader(WarcType, "resource")
+	r, _, err := b.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, r)
+	if r.Type() != 0 {
+		t.Fatalf("ordinary builder inferred %v", r.Type())
+	}
+}

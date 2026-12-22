@@ -74,7 +74,6 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 			fmt.Sprintf("missing carriage return on line %q", bytes.TrimSpace(buf)),
 			lineNumber,
 		)
-		sErr.Normalized = true
 		if u.opts.errSyntax == ErrFail {
 			err = sErr
 			return
@@ -92,9 +91,9 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 	var wf *WarcFields
 	var parseValidation []error
 	wf, parseValidation, err = u.warcFieldsParser.Parse(r)
-	for i, finding := range parseValidation {
-		if isLineEndingError(finding) {
-			if u.opts.fixSyntaxErrors && u.opts.reportRepairs {
+	if u.opts.fixSyntaxErrors && u.opts.reportRepairs {
+		for i, finding := range parseValidation {
+			if u.warcFieldsParser.isLineEndingError(finding) {
 				parseValidation[i] = correction(RepairSyntax, finding, "", "", "")
 			}
 		}

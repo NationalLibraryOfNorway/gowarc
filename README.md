@@ -7,6 +7,53 @@
 
 A library for creating, parsing and evaluating WARC-files, written in go.
 
+## Mixed chunked HTTP payload digests in v6.1
+
+An archive can contain both correct and legacy `WARC-Payload-Digest` labels.
+The correct digest covers the transfer-decoded entity. Content encodings
+such as gzip remain intact. Legacy labels cover the stored chunked body,
+including chunk framing. By default, only the entity digest passes validation.
+
+With `WithLegacyChunkedDigest(true)`, use
+`errors.AsType[*gowarc.LegacyChunkedDigestError](finding)` to identify a
+verified legacy label. The record keeps its declared label and
+`PayloadDigest()` returns the standard entity digest. Only complete,
+unsegmented messages with valid framing qualify. This adds a second hash
+during the existing streaming read.
+
+Under the default warning policy, `WithFixLegacyChunkedDigest(true)`
+replaces only verified legacy labels and preserves the archived HTTP bytes.
+Leave `WithFixDigest` disabled to
+preserve other mismatches. General digest repair replaces mismatches using
+the available bytes and cannot establish historical integrity.
+
+With `WithRepairReporting()`, applied corrections are wrapped in `*gowarc.RepairedError`. Inspect the
+original issue with `errors.As` or `errors.Unwrap`. Check remaining findings
+and verify output before treating repair as successful. Resource block
+and payload labels are checked independently, including when their
+algorithms differ.
+
+### Ordered reconstruction and repair
+
+Use `NewRecordBuilderFromHeader(record.WarcHeader(), WithVersion(record.Version()), opts...)`
+to copy an ordered header. Copy the block from `record.Block().RawBytes()`
+with `ReadFrom`, then call `Build`. The builder resolves the type even when
+`WARC-Type` appears later. It appends generated fields and preserves repeated
+fields. The ordinary `NewRecordBuilder` still generates an ID automatically.
+
+Enable each desired operation independently with `WithFixLegacyChunkedDigest`,
+`WithFixDigest`, `WithAddMissingDigest`, `WithFixSyntaxErrors`,
+`WithFixContentLength`, `WithAddMissingRecordId` or `WithFixWarcFieldsBlockErrors`.
+Use `WithRepairReporting()` to include optional digest additions in findings.
+`WithRawBlockFallback()` retains unparseable embedded blocks.
+`WithPreserveUnsupportedDigests()` keeps unknown labels under the warning policy.
+
+Inspect `RepairedError.Category`, `Field`, `Original` and `Corrected`.
+Changes to block bytes can require additional length and digest updates.
+These findings set `Dependent` and `TriggeredBy`. Check `PreExisting` for
+mismatches against the original bytes. Keep the original until verification
+with repair options disabled succeeds. Close both records after use.
+
 ## Migrating to v6
 
 Change imports to `github.com/nationallibraryofnorway/gowarc/v6`. Use `Open(path, cfg, opts...)` or
@@ -268,48 +315,3 @@ For complete documentation and examples consult the godoc online at: https://pkg
 ## Command line tools
 
 [warchaeology](https://github.com/nationallibraryofnorway/warchaeology) is a command line tool based on gowarc.
-
-### Historical HTTP payload digests in v6.1
-
-Some archives hashed the stored chunked body, including its framing. The
-default validator continues to require the digest of the entity bytes.
-Content encodings such as gzip remain intact.
-
-With `WithLegacyChunkedDigest(true)`, use
-`errors.AsType[*gowarc.LegacyChunkedDigestError](finding)` to identify a
-verified historical label. The record keeps its declared label and
-`PayloadDigest()` returns the standard entity digest. Only complete,
-unsegmented messages with valid framing qualify. This adds a second hash
-during the existing streaming read.
-
-Under the default warning policy, `WithFixLegacyChunkedDigest(true)` also
-replaces verified historical labels. Leave `WithFixDigest` disabled to
-preserve other mismatches. General digest repair replaces mismatches using
-the available bytes and cannot establish historical integrity.
-
-With `WithRepairReporting()`, applied corrections are wrapped in `*gowarc.RepairedError`. Inspect the
-original issue with `errors.As` or `errors.Unwrap`. Check remaining findings
-and verify output before treating repair as successful. Resource block
-and payload labels are checked independently, including when their
-algorithms differ.
-
-### Ordered repair in v6.1.0
-
-Use `NewRecordBuilderFromHeader(record.WarcHeader(), WithVersion(record.Version()), opts...)`
-to copy an ordered header. Copy the block from `record.Block().RawBytes()`
-with `ReadFrom`, then call `Build`. The builder resolves the type even when
-`WARC-Type` appears later. It appends generated fields and preserves repeated
-fields. The ordinary `NewRecordBuilder` still generates an ID automatically.
-
-Enable each desired operation independently with `WithFixLegacyChunkedDigest`,
-`WithFixDigest`, `WithAddMissingDigest`, `WithFixSyntaxErrors`,
-`WithFixContentLength`, `WithAddMissingRecordId` or `WithFixWarcFieldsBlockErrors`.
-Use `WithRepairReporting()` to include optional digest additions in findings.
-`WithRawBlockFallback()` retains unparseable embedded blocks.
-`WithPreserveUnsupportedDigests()` keeps unknown labels under the warning policy.
-
-Inspect `RepairedError.Category`, `Field`, `Original` and `Corrected`.
-Changes to block bytes can require additional length and digest updates.
-These findings set `Dependent` and `TriggeredBy`. Check `PreExisting` for
-mismatches against the original bytes. Keep the original until verification
-with repair options disabled succeeds. Close both records after use.

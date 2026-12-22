@@ -183,7 +183,7 @@ func (rb *recordBuilder) validate(wr *warcRecord) ([]error, error) {
 	}
 
 	rt, validation, err := validateHeader(rb.headers, wr.version, wr.opts)
-	if wr.recordType == 0 {
+	if rb.ordered && wr.recordType == 0 {
 		wr.recordType = rt
 	}
 	return slices.Concat(rb.headerSyntax, validation), err

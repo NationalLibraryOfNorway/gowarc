@@ -194,9 +194,7 @@ var requiredFields = []struct {
 }
 
 func missingHeaderField(name string) error {
-	e := newHeaderFieldErrorf("", "missing required field: %s", name)
-	e.Missing = name
-	return e
+	return newHeaderFieldErrorf("", "missing required field: %s", name)
 }
 
 type fieldDef struct {

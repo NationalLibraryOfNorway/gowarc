@@ -75,7 +75,6 @@ var (
 // HeaderFieldError is used for violations of WARC header specification.
 // Use [errors.As] to extract the field name and message programmatically.
 type HeaderFieldError struct {
-	Missing string // Name of an absent required field, if any.
 	// FieldName is the WARC header field that caused the error (e.g. "WARC-Date").
 	// May be empty for structural errors like missing required fields.
 	FieldName string
@@ -112,8 +111,6 @@ func (e *SkippedBytesError) Error() string {
 // SyntaxError is used for syntactical errors like wrong line endings.
 // Use [errors.As] to extract position information and wrapped cause programmatically.
 type SyntaxError struct {
-	// Normalized indicates a line ending restored by WARC header serialization.
-	Normalized bool
 	// Msg describes the syntax violation.
 	Msg string
 	// Line is the 1-based line number where the error occurred, or 0 if unknown.

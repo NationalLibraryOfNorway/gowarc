@@ -231,3 +231,84 @@ func BenchmarkLegacyRepairStorage(b *testing.B) {
 		})
 	}
 }
+
+func TestMixedChunkedArchive(t *testing.T) {
+	const chunks = "2\r\nok\r\n0\r\n\r\n"
+	const raw = legacyHead + "\r\n" + chunks
+	correct, legacy, unrelated := repairDigest("ok"), repairDigest(chunks), repairDigest("other")
+	labels := []string{correct, legacy, unrelated}
+	var archive strings.Builder
+	for _, label := range labels {
+		fields := fmt.Sprintf("Content-Length: %d\r\nWARC-Payload-Digest: %s\r\n", len(raw), label)
+		archive.WriteString(headerOnlyWire("response", ApplicationHttp, fields, raw) + "\r\n\r\n")
+	}
+
+	for _, fix := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair=%t", fix), func(t *testing.T) {
+			reader, err := NewReader(strings.NewReader(archive.String()), ReaderConfig{},
+				WithLegacyChunkedDigest(true), WithFixLegacyChunkedDigest(fix), WithRepairReporting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer checkClose(t, reader)
+			for _, label := range labels {
+				rec, err := reader.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer checkClose(t, rec)
+				want := label
+				switch label {
+				case correct:
+					if len(rec.Validation) != 0 {
+						t.Fatal(rec.Validation)
+					}
+				case legacy:
+					var issue *LegacyChunkedDigestError
+					var action *RepairedError
+					if len(rec.Validation) != 1 || !errors.As(rec.Validation[0], &issue) || errors.As(rec.Validation[0], &action) != fix {
+						t.Fatal(rec.Validation)
+					}
+					if fix {
+						want = correct
+						if action.Category != RepairLegacyChunkedDigest || action.Original != legacy || action.Corrected != correct {
+							t.Fatalf("unexpected repair %+v", action)
+						}
+						checkStrictChunkedRecord(t, rec.WarcRecord, raw)
+					}
+				case unrelated:
+					var mismatch *DigestError
+					var historical *LegacyChunkedDigestError
+					var repaired *RepairedError
+					if len(rec.Validation) != 1 || !errors.As(rec.Validation[0], &mismatch) || errors.As(rec.Validation[0], &historical) || errors.As(rec.Validation[0], &repaired) {
+						t.Fatal(rec.Validation)
+					}
+				}
+				if got := rec.WarcRecord.WarcHeader().Get(WarcPayloadDigest); got != want {
+					t.Fatalf("got %s, want %s", got, want)
+				}
+			}
+		})
+	}
+}
+
+func checkStrictChunkedRecord(t *testing.T, rec WarcRecord, raw string) {
+	t.Helper()
+	var wire bytes.Buffer
+	if _, err := WriteRecord(&wire, rec); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewReader(&wire, ReaderConfig{}, WithStrictValidation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, reader)
+	got, err := reader.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, got)
+	if len(got.Validation) != 0 || readHTTP(t, got.WarcRecord.Block().RawBytes) != raw {
+		t.Fatalf("strict round trip changed HTTP bytes or produced findings %v", got.Validation)
+	}
+}

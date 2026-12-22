@@ -112,7 +112,7 @@ func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader,
 	// Re-serialization is safe only when every field parsed and no bytes
 	// follow the blank line. Never discard a malformed line to repair another.
 	_, end := reader.Peek(1)
-	safe := len(validation) == 0 && options.fixWarcFieldsBlockErrors && end == io.EOF && !slices.ContainsFunc(issues, func(e error) bool { return !isLineEndingError(e) })
+	safe := len(validation) == 0 && options.fixWarcFieldsBlockErrors && end == io.EOF && !slices.ContainsFunc(issues, func(e error) bool { return !p.isLineEndingError(e) })
 	if !safe && options.rawBlockFallback {
 		return nil, nil, &RawBlockFallbackError{Err: issues[0]}
 	}
