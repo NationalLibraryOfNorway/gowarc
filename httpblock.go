@@ -65,6 +65,7 @@ type baseHttpBlock struct {
 	httpHeader          *http.Header
 	payloadDigest       *digest
 	payloadDigestErr    error
+	legacyMatch         bool
 	chunked             bool
 	truncated           bool
 	hasTrailers         bool
@@ -336,7 +337,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 		if herr != errMissingEndOfHeaders {
 			return nil, nil, herr
 		}
-		if opts.rawBlockFallback {
+		if opts.rawBlockFallback && (!opts.fixSyntaxErrors || opts.errSyntax != ErrWarn || !bytes.HasSuffix(hb, crlf)) {
 			return nil, nil, &RawBlockFallbackError{Err: herr}
 		}
 		switch opts.errSyntax {
@@ -347,11 +348,9 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 		}
 	}
 
+	originalHeader := hb
 	if herr == errMissingEndOfHeaders && opts.fixSyntaxErrors {
-		// Fix header and update content-length field
-		hb = append(hb, '\r', '\n')
-		l, _ := wf.GetInt64(ContentLength)
-		wf.SetInt64(ContentLength, l+2)
+		hb = append(hb, crlf...)
 	}
 
 	if _, err := blockDigest.Write(hb); err != nil {
@@ -404,6 +403,17 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 			return nil, nil, &RawBlockFallbackError{Err: base.payloadDigestErr}
 		}
 	}
+	if herr == errMissingEndOfHeaders && opts.fixSyntaxErrors {
+		action := correction(RepairSyntax, herr, "", "", "")
+		deps, err := opts.repairBlock(wf, blockDigest, originalHeader, hb, action)
+		if err != nil {
+			return nil, nil, err
+		}
+		if opts.errSyntax == ErrWarn {
+			validation[0] = opts.finding(action)
+		}
+		validation = append(validation, deps...)
+	}
 	return block, validation, nil
 }
 
@@ -417,6 +427,18 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 	} else {
 		cache = diskbuffer.New(block.opts.bufferOptions...)
 		raw = &stickyReader{r: io.TeeReader(block.payload, io.MultiWriter(cache, block.blockDigest))}
+	}
+	// Tee only the stored body, before the decoder consumes any framing.
+	var framed *digest
+	if (block.opts.legacyChunkedDigest || block.opts.fixLegacyChunkedDigest) &&
+		!block.truncated && !wf.Has(WarcSegmentNumber) && !wf.Has(WarcSegmentOriginID) && !wf.Has(WarcSegmentTotalLength) &&
+		!wf.hasDuplicate(WarcPayloadDigest) && block.payloadDigest.hash != "" && wf.Get(WarcType) != "continuation" {
+		var err error
+		framed, err = newDigest(wf.Get(WarcPayloadDigest), block.payloadDigest.encoding)
+		if err != nil {
+			return err
+		}
+		raw = io.TeeReader(raw, framed)
 	}
 	decoder := newChunkedEntity(raw, block.truncated)
 	n, framingErr := io.Copy(block.payloadDigest, decoder)
@@ -445,6 +467,7 @@ func (block *baseHttpBlock) digestChunkedBody(wf *WarcFields) error {
 		block.payloadDigestErr = fmt.Errorf("cannot determine chunked payload digest: %w", framingErr)
 		return nil
 	}
+	block.legacyMatch = framed != nil && framed.validate() == nil
 	block.payloadDigestString = block.payloadDigest.format()
 	return nil
 }

@@ -257,3 +257,23 @@ func TestFramingDiagnostics(t *testing.T) {
 		t.Fatalf("failed scan at %d: %v", offset, err)
 	}
 }
+
+func TestPaddedContentLength(t *testing.T) {
+	for _, policy := range []ErrorPolicy{ErrWarn, ErrFail} {
+		wire := strings.Replace(framingRecord(), "Length: 5", "Length: 005", 1)
+		r, err := NewReader(strings.NewReader(wire), ReaderConfig{}, WithSpecViolationPolicy(policy), WithFixContentLength(true), WithRepairReporting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := r.Next()
+		if err != nil {
+			t.Errorf("policy %v: %v", policy, err)
+		} else {
+			if got := rec.WarcRecord.WarcHeader().Get(ContentLength); got != "005" || len(rec.Validation) != 0 {
+				t.Errorf("policy %v: length %q, findings %v", policy, got, rec.Validation)
+			}
+			checkClose(t, rec)
+		}
+		checkClose(t, r)
+	}
+}

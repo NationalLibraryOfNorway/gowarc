@@ -41,6 +41,7 @@ type WarcRecordBuilder interface {
 }
 
 type recordBuilder struct {
+	ordered      bool
 	opts         *warcRecordOptions
 	version      *WarcVersion
 	headers      *WarcFields
@@ -118,7 +119,7 @@ func (rb *recordBuilder) SetRecordType(recordType RecordType) {
 }
 
 func (rb *recordBuilder) Build() (WarcRecord, []error, error) {
-	if !rb.headers.Has(WarcRecordID) {
+	if !rb.ordered && !rb.headers.Has(WarcRecordID) {
 		if id, err := rb.opts.recordIdFunc(); err != nil {
 			if cerr := rb.Close(); cerr != nil {
 				err = errors.Join(err, cerr)
@@ -174,11 +175,17 @@ func (rb *recordBuilder) validate(wr *warcRecord) ([]error, error) {
 		return nil, rb.headerSyntax[0]
 	}
 	size := rb.content.Size()
-	if !wr.WarcHeader().Has(ContentLength) {
+	if (!rb.ordered || rb.opts.addMissingContentLength) && !wr.WarcHeader().Has(ContentLength) {
 		wr.headers.SetInt64(ContentLength, size)
+		if rb.ordered && rb.opts.reportRepairs {
+			rb.headerSyntax = append(rb.headerSyntax, correction(RepairContentLength, missingHeaderField(ContentLength), ContentLength, "", wr.headers.Get(ContentLength)))
+		}
 	}
 
-	_, validation, err := validateHeader(rb.headers, wr.version, wr.opts)
+	rt, validation, err := validateHeader(rb.headers, wr.version, wr.opts)
+	if rb.ordered && wr.recordType == 0 {
+		wr.recordType = rt
+	}
 	return slices.Concat(rb.headerSyntax, validation), err
 }
 
@@ -189,6 +196,10 @@ func (rb *recordBuilder) validate(wr *warcRecord) ([]error, error) {
 //
 // When finished with adding headers and writing content, call Build on the WarcRecordBuilder to create a WarcRecord.
 func NewRecordBuilder(recordType RecordType, opts ...WarcRecordOption) WarcRecordBuilder {
+	return newRecordBuilder(recordType, opts...)
+}
+
+func newRecordBuilder(recordType RecordType, opts ...WarcRecordOption) *recordBuilder {
 	o := newOptions(opts...)
 
 	rb := &recordBuilder{
@@ -202,4 +213,16 @@ func NewRecordBuilder(recordType RecordType, opts ...WarcRecordOption) WarcRecor
 		rb.headers.Set(WarcType, recordType.String())
 	}
 	return rb
+}
+
+// NewRecordBuilderFromHeader copies fields in source order and resolves the record
+// type from WARC-Type. Missing IDs are generated only with WithAddMissingRecordId.
+// Use WithVersion to specify the original version.
+func NewRecordBuilderFromHeader(h *WarcFields, opts ...WarcRecordOption) WarcRecordBuilder {
+	b := newRecordBuilder(0, opts...)
+	b.ordered = true
+	for _, field := range *h {
+		b.AddWarcHeader(field.Name, field.Value)
+	}
+	return b
 }

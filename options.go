@@ -35,12 +35,16 @@ type warcRecordOptions struct {
 	rawBlockFallback         bool
 	explicitSkip             bool
 	partialRecords           bool
+	reportRepairs            bool
+	keepUnknownDigests       bool
 	addMissingRecordId       bool
 	recordIdFunc             func() (string, error)
 	addMissingContentLength  bool
 	addMissingDigest         bool
 	fixContentLength         bool
 	fixDigest                bool
+	legacyChunkedDigest      bool
+	fixLegacyChunkedDigest   bool
 	fixSyntaxErrors          bool
 	fixWarcFieldsBlockErrors bool
 	defaultDigestAlgorithm   string
@@ -180,7 +184,8 @@ func WithRecordIdFunc(recordIdFunc func() (string, error)) WarcRecordOption {
 // WithAddMissingContentLength sets if missing Content-Length header should be calculated.
 //
 // When creating records with [NewRecordBuilder], missing Content-Length is always set.
-// This option primarily affects parsing/unmarshalling behavior.
+// With NewRecordBuilderFromHeader this option uses the independently supplied
+// block size. A stream reader still needs the length to locate the block.
 //
 // defaults to false
 func WithAddMissingContentLength(addMissingContentLength bool) WarcRecordOption {
@@ -397,4 +402,17 @@ func WithUrlParserOptions(opts ...url.ParserOption) WarcRecordOption {
 	return func(o *warcRecordOptions) {
 		o.urlParserOptions = append(o.urlParserOptions, opts...)
 	}
+}
+
+// WithLegacyChunkedDigest identifies historical payload digests over a complete
+// chunked HTTP body, including framing. It does not change the entity digest
+// or the stored label. See [LegacyChunkedDigestError].
+func WithLegacyChunkedDigest(enabled bool) WarcRecordOption {
+	return func(o *warcRecordOptions) { o.legacyChunkedDigest = enabled }
+}
+
+// WithFixLegacyChunkedDigest enables recognition and, under ErrWarn, corrects
+// only verified legacy labels. WithFixDigest(true) still repairs other digests.
+func WithFixLegacyChunkedDigest(enabled bool) WarcRecordOption {
+	return func(o *warcRecordOptions) { o.fixLegacyChunkedDigest = enabled }
 }

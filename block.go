@@ -68,6 +68,7 @@ type genericBlock struct {
 	blockDigestString string
 	opts              *warcRecordOptions
 	blockDigest       *digest
+	resourceDigest    *digest
 	filterReader      *digestFilterReader
 }
 
@@ -106,9 +107,17 @@ func (block *genericBlock) Close() error {
 	return nil
 }
 
+// A resource can declare different algorithms for the same bytes.
+func (block *genericBlock) digestReader() *digestFilterReader {
+	if d := block.resourceDigest; d != nil && d.name != block.blockDigest.name {
+		return newDigestFilterReader(block.rawBytes, block.blockDigest, d)
+	}
+	return newDigestFilterReader(block.rawBytes, block.blockDigest)
+}
+
 func (block *genericBlock) RawBytes() (io.Reader, error) {
 	if block.filterReader == nil {
-		block.filterReader = newDigestFilterReader(block.rawBytes, block.blockDigest)
+		block.filterReader = block.digestReader()
 		return block.filterReader, nil
 	}
 
@@ -129,7 +138,7 @@ func (block *genericBlock) RawBytes() (io.Reader, error) {
 func (block *genericBlock) BlockDigest() string {
 	if block.blockDigestString == "" {
 		if block.filterReader == nil {
-			block.filterReader = newDigestFilterReader(block.rawBytes, block.blockDigest)
+			block.filterReader = block.digestReader()
 		}
 		_, _ = io.Copy(io.Discard, block.filterReader)
 		block.blockDigestString = block.blockDigest.format()

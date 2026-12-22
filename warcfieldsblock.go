@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"slices"
 	"sync"
 )
 
@@ -81,58 +82,69 @@ func (block *warcFieldsBlock) Write(w io.Writer) (n int64, err error) {
 	return
 }
 
-func newWarcFieldsBlock(options *warcRecordOptions, _ *WarcFields, rb io.Reader, d *digest) (WarcFieldsBlock, []error, error) {
+func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader, d *digest) (WarcFieldsBlock, []error, error) {
 	var validation []error
 	wfb := &warcFieldsBlock{blockDigest: d}
 	var err error
 	wfb.content, err = io.ReadAll(rb)
+	if err != nil {
+		if options.rawBlockFallback || options.errSyntax == ErrFail {
+			return nil, nil, err
+		}
+		if options.errSyntax == ErrWarn {
+			validation = append(validation, err)
+		}
+	}
+	probe := *options
 	if options.rawBlockFallback {
+		probe.errSyntax = ErrWarn
+	}
+	p := &warcfieldsParser{Options: &probe}
+	reader := bufio.NewReader(bytes.NewReader(wfb.content))
+	var issues []error
+	wfb.warcFields, issues, err = p.Parse(reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(issues) == 0 {
+		return wfb, validation, nil
+	}
+	// Re-serialization is safe only when every field parsed and no bytes
+	// follow the blank line. Never discard a malformed line to repair another.
+	_, end := reader.Peek(1)
+	safe := len(validation) == 0 && options.fixWarcFieldsBlockErrors && end == io.EOF && !slices.ContainsFunc(issues, func(e error) bool { return !p.isLineEndingError(e) })
+	if !safe && options.rawBlockFallback {
+		return nil, nil, &RawBlockFallbackError{Err: issues[0]}
+	}
+	var trigger *RepairedError
+	for _, issue := range issues {
+		finding := newWrappedSyntaxError("error in warc fields block", issue)
+		if options.errBlock == ErrFail {
+			return wfb, validation, finding
+		}
+		if safe {
+			trigger = correction(RepairWarcFields, finding, "", "", "")
+			if options.errBlock == ErrWarn || options.reportRepairs {
+				validation = append(validation, options.finding(trigger))
+			}
+		} else if options.errBlock == ErrWarn {
+			validation = append(validation, finding)
+		}
+	}
+	if safe {
+		var b bytes.Buffer
+		if _, err = wfb.WarcFields().Write(&b); err != nil {
+			return nil, nil, err
+		}
+		if bytes.HasSuffix(wfb.content, []byte("\n\n")) || bytes.HasSuffix(wfb.content, []byte("\n\r\n")) {
+			b.Write(crlf)
+		}
+		deps, err := options.repairBlock(h, d, wfb.content, b.Bytes(), trigger)
 		if err != nil {
 			return nil, nil, err
 		}
-		// Detect malformed embedded fields before any repair changes the bytes.
-		probe := *options
-		probe.errSyntax = ErrFail
-		p := &warcfieldsParser{Options: &probe}
-		wfb.warcFields, _, err = p.Parse(bufio.NewReader(bytes.NewReader(wfb.content)))
-		if err != nil {
-			return nil, nil, &RawBlockFallbackError{Err: err}
-		}
-		return wfb, nil, nil
+		validation = append(validation, deps...)
+		wfb.content = b.Bytes()
 	}
-	if err != nil && options.errSyntax > ErrIgnore {
-		switch options.errSyntax {
-		case ErrWarn:
-			validation = append(validation, err)
-		case ErrFail:
-			return wfb, validation, err
-		}
-	}
-	p := &warcfieldsParser{Options: options}
-	var blockValidation []error
-	wfb.warcFields, blockValidation, err = p.Parse(bufio.NewReader(bytes.NewReader(wfb.content)))
-	if options.errBlock > ErrIgnore && len(blockValidation) > 0 {
-		switch options.errBlock {
-		case ErrWarn:
-			for _, e := range blockValidation {
-				validation = append(validation, newWrappedSyntaxError("error in warc fields block", e))
-			}
-		case ErrFail:
-			if len(blockValidation) > 0 {
-				err = newWrappedSyntaxError("error in warc fields block", blockValidation[0])
-				return wfb, validation, err
-			}
-		}
-	}
-
-	if options.fixWarcFieldsBlockErrors && len(blockValidation) > 0 {
-		// Write corrected warc fields block to content buffer
-		b := bytes.Buffer{}
-		_, err = wfb.WarcFields().Write(&b)
-		if err == nil {
-			wfb.content = b.Bytes()
-		}
-	}
-
-	return wfb, validation, err
+	return wfb, validation, nil
 }

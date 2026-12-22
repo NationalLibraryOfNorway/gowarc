@@ -840,7 +840,7 @@ func Test_newHttpBlock_MissingEndOfHeaders_FixSyntax(t *testing.T) {
 	}
 	// Content-Length should be updated (+2 for added CRLF)
 	length, _ := wf.GetInt64(ContentLength)
-	if got, want := length, int64(46); got != want {
+	if got, want := length, int64(len(content)+2); got != want {
 		t.Errorf("length = %#v, want %#v", got, want)
 	}
 }

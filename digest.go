@@ -248,6 +248,11 @@ func newDigestFromField(wr *warcRecord, warcDigestField string) (d *digest, err 
 		digestString = wr.opts.defaultDigestAlgorithm
 	}
 	d, err = newDigest(digestString, wr.opts.defaultDigestEncoding)
+	if err != nil && wr.opts.keepUnknownDigests && wr.opts.errSpec == ErrWarn {
+		// Header validation reports this label. Hash the bytes for block access
+		// without comparing the foreign label against a different algorithm.
+		return newDigest(wr.opts.defaultDigestAlgorithm, wr.opts.defaultDigestEncoding)
+	}
 	return
 }
 
