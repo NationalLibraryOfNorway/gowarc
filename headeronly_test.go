@@ -160,25 +160,44 @@ func TestWithHeaderOnlyLength(t *testing.T) {
 	}
 }
 
-func TestWithHeaderOnlyFraming(t *testing.T) {
-	header := headerOnlyWire("resource", "text/plain", "Content-Length: 0\r\n", "")
-	for _, policy := range []ErrorPolicy{ErrWarn, ErrFail} {
-		data := bufio.NewReader(strings.NewReader(header + header + "\r\n\r\n"))
-		u := testDecoder(WithHeaderOnly(), WithSpecViolationPolicy(policy))
-		record, _, warnings, err := u.read(data)
-		if policy == ErrWarn {
-			if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "end of record marker") {
-				t.Fatalf("got error %v and warnings %v, want one delimiter warning", err, warnings)
+func TestRecordTerminatorPolicies(t *testing.T) {
+	first := strings.TrimSuffix(framingRecord(), "\r\n\r\n")
+	for _, marker := range []string{"", "\n\n"} {
+		for _, headerOnly := range []bool{false, true} {
+			for _, policy := range []ErrorPolicy{ErrIgnore, ErrWarn, ErrFail} {
+				t.Run(fmt.Sprintf("marker=%q/headerOnly=%t/policy=%d", marker, headerOnly, policy), func(t *testing.T) {
+					opts := []WarcRecordOption{WithSpecViolationPolicy(policy)}
+					if headerOnly {
+						opts = append(opts, WithHeaderOnly())
+					}
+					data := bufio.NewReader(strings.NewReader(first + marker + framingRecord()))
+					u := testDecoder(opts...)
+					record, _, warnings, err := u.read(data)
+					if record != nil {
+						defer checkClose(t, record)
+					}
+					switch policy {
+					case ErrFail:
+						if err == nil || !strings.Contains(err.Error(), "end of record marker") || record != nil {
+							t.Fatalf("got %v, %v, want delimiter error", record, err)
+						}
+					case ErrWarn:
+						if err != nil || record == nil || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "end of record marker") {
+							t.Fatalf("got error %v and warnings %v, want one delimiter warning", err, warnings)
+						}
+					case ErrIgnore:
+						if err != nil || record == nil || len(warnings) != 0 {
+							t.Fatalf("got %v, %v, %v", record, warnings, err)
+						}
+					}
+					next, offset, _, err := u.read(data)
+					if err != nil || offset != int64(len(marker)) {
+						t.Fatalf("next record offset %d, error %v", offset, err)
+					}
+					checkClose(t, next)
+				})
 			}
-			checkClose(t, record)
-		} else if err == nil || !strings.Contains(err.Error(), "end of record marker") {
-			t.Fatalf("got %v, want delimiter error", err)
 		}
-		next, offset, _, err := u.read(data)
-		if err != nil || offset != 0 {
-			t.Fatalf("next record offset %d, error %v", offset, err)
-		}
-		checkClose(t, next)
 	}
 }
 

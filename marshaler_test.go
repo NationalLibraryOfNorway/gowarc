@@ -17,8 +17,8 @@
 package gowarc
 
 import (
-	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -447,43 +447,16 @@ func TestWriteRecord_ErrorAtEndMarker(t *testing.T) {
 }
 
 func Test_writeRecord_RawBytesError(t *testing.T) {
-	// Exercise the writeRecord error path where Block().RawBytes() fails.
-	// Use the Unmarshaler with a non-seekable reader to get an uncached HTTP response block,
-	// then consume it to make RawBytes() fail on re-access.
-	rawWARC := "WARC/1.1\r\n" +
-		"WARC-Type: response\r\n" +
-		"WARC-Target-URI: http://example.com\r\n" +
-		"WARC-Date: 2016-09-19T18:03:53Z\r\n" +
-		"WARC-Record-ID: <urn:uuid:fff0cecc-0221-11e7-adb1-0242ac120008>\r\n" +
-		"Content-Type: application/http;msgtype=response\r\n" +
-		"Content-Length: 42\r\n" +
-		"\r\n" +
-		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest" +
-		"\r\n\r\n"
-
-	u := testDecoder(WithSpecViolationPolicy(ErrIgnore), WithSyntaxErrorPolicy(ErrIgnore))
-	rec, _, _, err := u.read(bufio.NewReader(io.NopCloser(strings.NewReader(rawWARC))))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	defer func() {
-		if err := rec.Close(); err != nil {
-			t.Errorf("rec.Close() error = %v", err)
-		}
-	}()
-
-	// Consume the block to make it inaccessible
+	rec := uncachedHTTPRecord(t, Response)
 	r, err := rec.Block().RawBytes()
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	_, _ = io.ReadAll(r)
-
-	// Now marshal should fail because RawBytes() returns errContentReAccessed
-	var buf bytes.Buffer
-	_, err = WriteRecord(&buf, rec)
-	if err == nil {
-		t.Errorf("err: expected an error")
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteRecord(io.Discard, rec); !errors.Is(err, errContentReAccessed) {
+		t.Errorf("WriteRecord: got %v, want errContentReAccessed", err)
 	}
 }
 

@@ -150,6 +150,18 @@ synchronously and must not reenter the writer or pool.
 
 ### Record framing and recovery
 
+Full and header-only reads apply the same policy to a complete but invalid
+four-byte record terminator. The expected marker is `\r\n\r\n`. Strict
+validation fails, the default policy reports a warning, and
+`WithNoValidation()` skips the warning. A short marker still fails the read.
+
+Full reads retain the block until you close the record, including with
+`WithNoValidation()`. Each buffer uses up to 1 MiB of memory by default
+and spills additional bytes to temporary storage. Configure this with
+`WithBufferMaxMemBytes` and `WithBufferTmpDir`. Use `WithHeaderOnly()`
+to discard the block when you only need headers and positions. Close each
+record to release its buffer and remove any temporary file.
+
 Readers check record boundaries even with `WithNoValidation()`. CR and LF
 padding is allowed before, between and after records. Check the error from
 every read and exhaust `Records()` to check the entire archive. Use
