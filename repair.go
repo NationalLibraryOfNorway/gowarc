@@ -49,9 +49,9 @@ func (wr *warcRecord) addDigest(field, value string, validation []error) []error
 	return validation
 }
 
-// Both supported block edits operate on complete non-payload bytes (fields or
-// an HTTP header ending at EOF). Stage all changes before touching the header.
-func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after []byte, cause *RepairedError) ([]error, error) {
+// Stage all dependent changes before touching the header or digest state.
+// Only resource fields edits affect the payload. HTTP edits affect headers alone.
+func (o *warcRecordOptions) repairBlock(h *WarcFields, block, resource *digest, before, after []byte, cause *RepairedError) ([]error, error) {
 	if bytes.Equal(before, after) {
 		return nil, nil
 	}
@@ -66,20 +66,33 @@ func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after 
 			changes = append(changes, correction(RepairContentLength, &ContentLengthError{Expected: old, Actual: int64(len(after))}, ContentLength, h.Get(ContentLength), strconv.Itoa(len(after))))
 		}
 	}
-	if h.Has(WarcBlockDigest) {
-		if h.hasDuplicate(WarcBlockDigest) {
-			return nil, errors.New("ambiguous block digest")
+	var priorMatch error
+	targets := [...]struct {
+		field, kind string
+		d           *digest
+		updated     string
+	}{
+		{WarcBlockDigest, "block", block, ""},
+		{WarcPayloadDigest, "payload", resource, ""},
+	}
+	for i, target := range targets {
+		field, d := target.field, target.d
+		if d == nil || !h.Has(field) {
+			continue
 		}
-		original := h.Get(WarcBlockDigest)
+		if h.hasDuplicate(field) {
+			return nil, fmt.Errorf("ambiguous %s digest", target.kind)
+		}
+		original := h.Get(field)
 		probe, err := newDigest(original, d.encoding)
 		if err != nil {
 			return nil, err
 		}
 		if probe.hash == "" {
-			return nil, errors.New("missing block digest value")
+			return nil, fmt.Errorf("missing %s digest value", target.kind)
 		}
 		_, _ = probe.Write(before)
-		prior := probe.validateField(WarcBlockDigest)
+		prior := probe.validateField(field)
 		if prior != nil {
 			if _, ok := prior.(*DigestError); !ok {
 				return nil, prior
@@ -87,15 +100,25 @@ func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after 
 		}
 		probe.Reset()
 		_, _ = probe.Write(after)
-		if err := probe.validateField(WarcBlockDigest); err != nil {
-			c := correction(RepairIncorrectDigests, fmt.Errorf("block: %w", err), WarcBlockDigest, original, probe.format())
+		if err := probe.validateField(field); err != nil {
+			c := correction(RepairIncorrectDigests, fmt.Errorf("%s: %w", target.kind, err), field, original, probe.format())
 			c.PreExisting = prior
 			changes = append(changes, c)
-			d.hash = d.encoding.encode(probe)
+			targets[i].updated = d.encoding.encode(probe)
 		} else if prior != nil {
-			// The stored label already matches the repaired bytes. Keep evidence
-			// of the original mismatch without claiming a label replacement.
-			cause.PreExisting = prior
+			// Already matches the repaired bytes. Report the original mismatch
+			// without claiming a label replacement.
+			if priorMatch == nil {
+				priorMatch = prior
+			} else {
+				priorMatch = errors.Join(priorMatch, prior)
+			}
+		}
+	}
+	cause.PreExisting = priorMatch
+	for _, target := range targets {
+		if target.updated != "" {
+			target.d.hash = target.updated
 		}
 	}
 	for _, c := range changes {

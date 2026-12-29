@@ -30,10 +30,11 @@ type WarcFieldsBlock interface {
 }
 
 type warcFieldsBlock struct {
-	content     []byte
-	digestOnce  sync.Once
-	warcFields  *WarcFields
-	blockDigest *digest
+	content        []byte
+	digestOnce     sync.Once
+	warcFields     *WarcFields
+	blockDigest    *digest
+	resourceDigest *digest
 }
 
 func (block *warcFieldsBlock) IsCached() bool {
@@ -60,6 +61,9 @@ func (block *warcFieldsBlock) BlockDigest() string {
 		if _, err := block.blockDigest.Write(block.content); err != nil {
 			panic(err)
 		}
+		if d := block.resourceDigest; d != nil && d.name != block.blockDigest.name {
+			_, _ = d.Write(block.content)
+		}
 	})
 	return block.blockDigest.format()
 }
@@ -82,9 +86,9 @@ func (block *warcFieldsBlock) Write(w io.Writer) (n int64, err error) {
 	return
 }
 
-func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader, d *digest) (WarcFieldsBlock, []error, error) {
+func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader, d, resource *digest) (WarcFieldsBlock, []error, error) {
 	var validation []error
-	wfb := &warcFieldsBlock{blockDigest: d}
+	wfb := &warcFieldsBlock{blockDigest: d, resourceDigest: resource}
 	var err error
 	wfb.content, err = io.ReadAll(rb)
 	if err != nil {
@@ -143,7 +147,7 @@ func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader,
 		if bytes.HasSuffix(wfb.content, []byte("\n\n")) || bytes.HasSuffix(wfb.content, []byte("\n\r\n")) {
 			b.Write(crlf)
 		}
-		deps, err := options.repairBlock(h, d, wfb.content, b.Bytes(), trigger)
+		deps, err := options.repairBlock(h, d, resource, wfb.content, b.Bytes(), trigger)
 		if err != nil {
 			return nil, nil, err
 		}

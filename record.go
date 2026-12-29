@@ -534,20 +534,31 @@ func (wr *warcRecord) parseContent(reader io.Reader) (validation []error, err er
 			return
 		}
 		if strings.HasPrefix(contentType, ApplicationWarcFields) {
-			wr.block, validation, err = newWarcFieldsBlock(wr.opts, wr.headers, reader, blockDigest)
+			resource := wr.resourceDigest(blockDigest, payloadDigest)
+			wr.block, validation, err = newWarcFieldsBlock(wr.opts, wr.headers, reader, blockDigest, resource)
 			return
 		}
 	}
 
 	generic := newGenericBlock(wr.opts, reader, blockDigest)
-	if wr.recordType == Resource && (wr.opts.addMissingDigest || wr.headers.Has(WarcPayloadDigest) && wr.opts.errSpec > ErrIgnore) {
-		generic.resourceDigest = payloadDigest
-		if payloadDigest.name == blockDigest.name {
-			payloadDigest.Hash = blockDigest.Hash
-		}
-	}
+	generic.resourceDigest = wr.resourceDigest(blockDigest, payloadDigest)
 	wr.block = generic
 	return
+}
+
+// For a complete non-HTTP resource the stored block is also the payload.
+func (wr *warcRecord) resourceDigest(block, payload *digest) *digest {
+	if wr.opts.skipParseBlock || wr.recordType != Resource || wr.headers.Has(WarcSegmentNumber) {
+		return nil
+	}
+	check := wr.opts.errSpec > ErrIgnore || wr.opts.fixWarcFieldsBlockErrors
+	if !wr.opts.addMissingDigest && (!check || !wr.headers.Has(WarcPayloadDigest)) {
+		return nil
+	}
+	if payload.name == block.name {
+		payload.Hash = block.Hash
+	}
+	return payload
 }
 
 // ValidateDigest validates block and payload digests if present.
@@ -623,6 +634,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 		blockDigest = v.blockDigest
 	case *warcFieldsBlock:
 		blockDigest = v.blockDigest
+		payloadDigest = v.resourceDigest
 	}
 
 	if blockDigest != nil {
