@@ -54,7 +54,7 @@ type HttpResponseBlock interface {
 	HttpStatusCode() int
 }
 
-var errMissingEndOfHeaders = errors.New("missing line separator at end of http headers")
+var errMissingEndOfHeaders = &SyntaxError{Kind: MissingHTTPTerminator, Location: HTTPHeader, Msg: "missing line separator at end of http headers"}
 
 // baseHttpBlock contains common fields and methods for HTTP request and response blocks
 type baseHttpBlock struct {
@@ -327,7 +327,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 	_, err = rb.Peek(4)
 	if err != nil {
 		if opts.rawBlockFallback && err == io.EOF {
-			return nil, nil, &RawBlockFallbackError{Err: fmt.Errorf("short HTTP header: %w", io.ErrUnexpectedEOF)}
+			return nil, nil, &RawBlockFallbackError{Content: EmbeddedHTTP, Kind: ShortHTTPHeader, Err: fmt.Errorf("short HTTP header: %w", io.ErrUnexpectedEOF)}
 		}
 		return nil, nil, fmt.Errorf("not a http block: %w", err)
 	}
@@ -338,7 +338,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 			return nil, nil, herr
 		}
 		if opts.rawBlockFallback && (!opts.fixSyntaxErrors || opts.errSyntax != ErrWarn || !bytes.HasSuffix(hb, crlf)) {
-			return nil, nil, &RawBlockFallbackError{Err: herr}
+			return nil, nil, &RawBlockFallbackError{Content: httpContent(hb), Kind: MissingTerminator, Err: herr}
 		}
 		switch opts.errSyntax {
 		case ErrWarn:
@@ -388,7 +388,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 	if err != nil && (opts.rawBlockFallback || opts.errBlock > ErrIgnore) {
 		err = fmt.Errorf("error in http %s block: %w", kind, err)
 		if opts.rawBlockFallback {
-			return nil, nil, &RawBlockFallbackError{Err: err}
+			return nil, nil, &RawBlockFallbackError{Content: httpContent(hb), Kind: BlockParseFailure, Err: err}
 		}
 		if opts.errBlock == ErrFail {
 			return block, validation, err
@@ -400,7 +400,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 			return block, validation, err
 		}
 		if opts.rawBlockFallback && base.payloadDigestErr != nil {
-			return nil, nil, &RawBlockFallbackError{Err: base.payloadDigestErr}
+			return nil, nil, &RawBlockFallbackError{Content: httpContent(hb), Kind: PayloadUnavailable, Err: base.payloadDigestErr}
 		}
 	}
 	if herr == errMissingEndOfHeaders && opts.fixSyntaxErrors {
@@ -580,4 +580,14 @@ func (r *chunkedEntity) readTrailerField() (bool, error) {
 		return false, errors.New("invalid HTTP trailer field")
 	}
 	return haveName, nil
+}
+
+func httpContent(header []byte) EmbeddedContentKind {
+	if bytes.HasPrefix(header, []byte("HTTP")) {
+		return EmbeddedResponse
+	}
+	if bytes.Contains(header, []byte(" HTTP/")) {
+		return EmbeddedRequest
+	}
+	return EmbeddedHTTP
 }

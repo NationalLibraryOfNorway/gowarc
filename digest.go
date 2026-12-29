@@ -178,6 +178,14 @@ func (d *digest) format() string {
 
 // validate compares the computed digest-value against the digest-string submitted as part of the instantiation of the
 // digest.
+func (d *digest) validateField(field string) error {
+	err := d.validate()
+	if e, ok := err.(*DigestError); ok {
+		e.FieldName = field
+	}
+	return err
+}
+
 func (d *digest) validate() error {
 	computed := d.encoding.encode(d)
 	dig, err := d.encoding.decode(d.hash)
@@ -252,6 +260,9 @@ func newDigestFromField(wr *warcRecord, warcDigestField string) (d *digest, err 
 		// Header validation reports this label. Hash the bytes for block access
 		// without comparing the foreign label against a different algorithm.
 		return newDigest(wr.opts.defaultDigestAlgorithm, wr.opts.defaultDigestEncoding)
+	}
+	if err != nil {
+		return nil, invalidHeader(warcDigestField, err)
 	}
 	return
 }

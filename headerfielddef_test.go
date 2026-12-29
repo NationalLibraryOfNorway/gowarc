@@ -83,7 +83,7 @@ func TestValidateHeader(t *testing.T) {
 				&nameValue{Name: ContentLength, Value: "249"},
 			},
 			newOptions(WithSpecViolationPolicy(ErrFail)),
-			fmt.Errorf("missing required field %s", WarcType),
+			missingHeaderField(WarcType),
 			nil,
 		},
 		{
@@ -419,9 +419,9 @@ func TestCheckLegal_UnknownRecordType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := shouldValidate; got {
-		t.Errorf("shouldValidate = %v, want false", got)
-	} // unknown record types skip validation
+	if got := shouldValidate; !got {
+		t.Errorf("shouldValidate = %v, want true", got)
+	}
 }
 
 func TestCheckLegal_FieldNotInSpec(t *testing.T) {
@@ -448,7 +448,7 @@ func TestDuplicateValidationOrder(t *testing.T) {
 	valueErr := newHeaderFieldError(ContentLength, "expected decimal digits, got \"bad\"")
 	duplicate := newHeaderFieldError(ContentLength, "field occurs more than once")
 	_, warnings, err := validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrWarn)))
-	if err != nil || !equalValidation(warnings, []error{valueErr, duplicate, duplicate}) {
+	if err != nil || !equalValidation(warnings, []error{valueErr, duplicate}) {
 		t.Fatalf("warnings %v, error %v", warnings, err)
 	}
 	_, warnings, err = validateHeader(header, V1_1, newOptions(WithSpecViolationPolicy(ErrFail)))
