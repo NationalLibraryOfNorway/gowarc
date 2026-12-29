@@ -27,7 +27,7 @@ import (
 	"net/http/httputil"
 	"sync"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 	"golang.org/x/net/http/httpguts"
 )
 

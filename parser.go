@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/countingreader"
 )
 
 // parser consumes one uncompressed WARC at the current boundary.

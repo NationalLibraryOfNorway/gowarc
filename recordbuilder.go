@@ -23,7 +23,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 type WarcRecordBuilder interface {

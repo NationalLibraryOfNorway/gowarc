@@ -9,7 +9,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 // IncompleteRecordError reports a record cut short by EOF in the input
