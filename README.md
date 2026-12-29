@@ -1,11 +1,30 @@
 [![Tests](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml/badge.svg?event=push)](https://github.com/nationallibraryofnorway/gowarc/actions/workflows/test.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v6.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nationallibraryofnorway/gowarc/v7.svg)](https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v7)
 
 [Releases](https://github.com/nationallibraryofnorway/gowarc/releases) · [Apache-2.0 license](LICENSE)
 
 # gowarc
 
 A library for creating, parsing and evaluating WARC-files, written in go.
+
+## Moving to v7
+
+Update imports to `github.com/nationallibraryofnorway/gowarc/v7`.
+Readers and builders still return validation findings as `[]error`.
+Callers that log or join findings can keep doing so. Use keyed literals for
+diagnostic structs. Message wording and the number of findings may change.
+
+Diagnostics are structured by default. Use `errors.AsType` on each finding
+to inspect the canonical `HeaderFieldError.FieldName` and `Kind`, including
+absent fields, or to inspect `SyntaxError.Location` and `Kind`.
+`DigestError.FieldName` identifies the digest that failed verification.
+`RawBlockFallbackError` reports the embedded content and failure kind when
+raw fallback is enabled. `RecordFramingError.Stage` identifies framing failures.
+Wrapped causes remain available through `errors.Is` and `errors.As`.
+
+A valid extension type produces an unknown-type finding and still undergoes
+core header validation. The application decides which findings it accepts.
+Check all findings and handle read and close errors independently.
 
 ## Mixed chunked HTTP payload digests in v6.1
 
@@ -284,7 +303,7 @@ original value, including when a warning is returned.
 ### Installation
 
 ```
-$ go get github.com/nationallibraryofnorway/gowarc/v6
+$ go get github.com/nationallibraryofnorway/gowarc/v7
 ```
 
 ### Create a new WARC record
@@ -296,7 +315,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/nationallibraryofnorway/gowarc/v6"
+	"github.com/nationallibraryofnorway/gowarc/v7"
 )
 
 func main() {
@@ -321,7 +340,7 @@ func main() {
 
 ### godoc
 
-For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v6
+For complete documentation and examples consult the godoc online at: https://pkg.go.dev/github.com/nationallibraryofnorway/gowarc/v7
 
 
 ## Command line tools
