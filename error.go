@@ -75,8 +75,9 @@ var (
 // HeaderFieldError is used for violations of WARC header specification.
 // Use [errors.As] to extract the field name and message programmatically.
 type HeaderFieldError struct {
-	// FieldName is the WARC header field that caused the error (e.g. "WARC-Date").
-	// May be empty for structural errors like missing required fields.
+	Kind HeaderViolationKind
+	Err  error
+	// FieldName is the canonical field name, even when the field is absent.
 	FieldName string
 	// Msg describes the violation.
 	Msg string
@@ -91,6 +92,9 @@ func newHeaderFieldErrorf(fieldName string, msg string, param ...any) *HeaderFie
 }
 
 func (e *HeaderFieldError) Error() string {
+	if e.Kind == MissingRequiredField || e.Kind == MissingRecommendedField || e.Kind == UnknownRecordType {
+		return "gowarc: " + e.Msg
+	}
 	if e.FieldName != "" {
 		return fmt.Sprintf("gowarc: %s at header %s", e.Msg, e.FieldName)
 	} else {
@@ -111,6 +115,8 @@ func (e *SkippedBytesError) Error() string {
 // SyntaxError is used for syntactical errors like wrong line endings.
 // Use [errors.As] to extract position information and wrapped cause programmatically.
 type SyntaxError struct {
+	Kind     SyntaxViolationKind
+	Location SyntaxLocation
 	// Msg describes the syntax violation.
 	Msg string
 	// Line is the 1-based line number where the error occurred, or 0 if unknown.
@@ -126,7 +132,8 @@ func newSyntaxErrorAtLine(msg string, line int) *SyntaxError {
 
 func newWrappedSyntaxError(msg string, wrapped error) *SyntaxError {
 	e := &SyntaxError{Msg: msg, Wrapped: wrapped}
-	if se, ok := wrapped.(*SyntaxError); ok && se.Line > 0 {
+	if se, ok := wrapped.(*SyntaxError); ok {
+		e.Location, e.Kind = se.Location, se.Kind
 		e.Line = se.Line
 	}
 	return e
@@ -159,6 +166,7 @@ func (e *SyntaxError) Unwrap() error {
 // from a WARC-Block-Digest or WARC-Payload-Digest header.
 // Use [errors.As] to extract the algorithm, expected, and computed values programmatically.
 type DigestError struct {
+	FieldName string
 	// Algorithm is the digest algorithm name (e.g. "sha1", "sha256").
 	Algorithm string
 	// Expected is the digest value from the WARC header.

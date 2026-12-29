@@ -9,7 +9,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 // IncompleteRecordError reports a record cut short by EOF in the input
@@ -77,11 +77,11 @@ type recordFrame struct {
 func (f *recordFrame) storeBlock(r io.Reader) error {
 	wr := f.record
 	if wr.headers.hasDuplicate(ContentLength) {
-		return newHeaderFieldError(ContentLength, "field occurs more than once")
+		return duplicateField(ContentLength)
 	}
 	length, err := parseHeaderDecimal(wr.headers.Get(ContentLength))
 	if err != nil {
-		return newHeaderFieldError(ContentLength, err.Error())
+		return invalidHeader(ContentLength, err)
 	}
 	f.raw = diskbuffer.New(wr.opts.bufferOptions...)
 	wr.closer = f.raw.Close
@@ -163,7 +163,11 @@ func (f *recordFrame) partialRecord(incomplete *IncompleteRecordError) (WarcReco
 
 // RawBlockFallbackError reports failure to interpret a complete content block.
 // The record retains the original bytes and has no verified payload digest.
-type RawBlockFallbackError struct{ Err error }
+type RawBlockFallbackError struct {
+	Content EmbeddedContentKind
+	Kind    BlockFailureKind
+	Err     error
+}
 
 func (e *RawBlockFallbackError) Error() string { return "retained raw block: " + e.Err.Error() }
 func (e *RawBlockFallbackError) Unwrap() error { return e.Err }

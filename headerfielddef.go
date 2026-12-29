@@ -17,7 +17,6 @@
 package gowarc
 
 import (
-	"errors"
 	"fmt"
 	"mime"
 	"net"
@@ -66,7 +65,7 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 	}
 
 	if opts.errSpec > ErrIgnore {
-		for _, nv := range *wf {
+		for i, nv := range *wf {
 			name, def := normalizeName(nv.Name)
 			value, err := def.validationFunc(opts, name, nv.Value, version, rt, def)
 			nv.Name = name
@@ -76,23 +75,27 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 			if err != nil {
 				switch opts.errSpec {
 				case ErrWarn:
-					validation = append(validation, newHeaderFieldError(name, err.Error()))
+					validation = append(validation, invalidHeader(name, err))
 				case ErrFail:
-					return rt, validation, newHeaderFieldError(name, err.Error())
+					return rt, validation, invalidHeader(name, err)
 				}
 			}
 
-			if !def.repeatable && wf.hasDuplicate(name) {
+			previous := (*wf)[:i]
+			if !def.repeatable && wf.hasDuplicate(name) && !previous.Has(name) {
 				switch opts.errSpec {
 				case ErrWarn:
-					validation = append(validation, newHeaderFieldError(name, "field occurs more than once"))
+					validation = append(validation, duplicateField(name))
 				case ErrFail:
-					return rt, validation, newHeaderFieldError(name, "field occurs more than once")
+					return rt, validation, duplicateField(name)
 				}
 			}
 		}
 
 		for _, field := range requiredFields {
+			if field.name == WarcType {
+				continue
+			}
 			if field.recordTypes&rt == 0 && field.recordTypes != 0 {
 				continue
 			}
@@ -118,7 +121,7 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 
 		contentLength, _ := wf.GetInt64(ContentLength)
 		if rt != Continuation && contentLength > 0 && !wf.Has(ContentType) {
-			validation = append(validation, newHeaderFieldError("", "missing recommended field: Content-Type"))
+			validation = append(validation, headerIssue(ContentType, MissingRecommendedField, "missing recommended field: Content-Type"))
 		}
 
 		if rt == Revisit {
@@ -129,7 +132,7 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 				case !wf.Has(WarcPayloadDigest):
 					err = missingHeaderField(WarcPayloadDigest)
 				case contentLength > 0 && wf.Get(WarcTruncated) != "length":
-					err = newHeaderFieldError(WarcTruncated, "identical-payload-digest revisit with a block requires truncation reason 'length'")
+					err = headerIssue(WarcTruncated, InconsistentFields, "identical-payload-digest revisit with a block requires truncation reason 'length'")
 				}
 				if err != nil {
 					if opts.errSpec == ErrFail {
@@ -144,38 +147,36 @@ func validateHeader(wf *WarcFields, version *WarcVersion, opts *warcRecordOption
 }
 
 func resolveRecordType(wf *WarcFields, opts *warcRecordOptions) (rt RecordType, validation []error, err error) {
-	typeFieldNameLc := "warc-type"
-	var typeField string
+	var value string
+	found := false
 	for _, f := range *wf {
-		if f.Name == WarcType || (len(f.Name) == len(WarcType) && lowerASCII(f.Name) == typeFieldNameLc) {
-			typeField = f.Value
+		if f.Name == WarcType || strings.EqualFold(f.Name, WarcType) {
+			value = f.Value
+			found = true
 			break
 		}
 	}
-
-	if typeField == "" {
-		rt = 0
-		switch opts.errSpec {
-		case ErrIgnore:
-		case ErrWarn:
-			validation = append(validation, errors.New("missing required field WARC-Type"))
-		case ErrFail:
-			return rt, validation, errors.New("missing required field WARC-Type")
-		}
+	rt = stringToRecordType(lowerASCII(value))
+	if rt != 0 {
+		return rt, nil, nil
 	}
-	typeFieldValLc := lowerASCII(typeField)
-	rt = stringToRecordType(typeFieldValLc)
-	if rt == 0 {
-		switch opts.errUnknownRecordType {
-		case ErrIgnore:
-		case ErrWarn:
-			validation = append(validation, fmt.Errorf("unrecognized value '%s' in field WARC-Type", typeField))
-		case ErrFail:
-			return rt, validation, fmt.Errorf("unrecognized value '%s' in field WARC-Type", typeField)
-		}
+	policy := opts.errSpec
+	switch {
+	case !found:
+		err = missingHeaderField(WarcType)
+	case !isHeaderToken(value):
+		err = headerIssue(WarcType, InvalidFieldValue, fmt.Sprintf("invalid WARC-Type token %q", value))
+	default:
+		policy = opts.errUnknownRecordType
+		err = headerIssue(WarcType, UnknownRecordType, fmt.Sprintf("unrecognized value '%s' in field WARC-Type", value))
 	}
-
-	return rt, validation, nil
+	switch policy {
+	case ErrFail:
+		return 0, nil, err
+	case ErrWarn:
+		return 0, []error{err}, nil
+	}
+	return 0, nil, nil
 }
 
 // A zero mask applies to every record type, including extensions.
@@ -194,7 +195,7 @@ var requiredFields = []struct {
 }
 
 func missingHeaderField(name string) error {
-	return newHeaderFieldErrorf("", "missing required field: %s", name)
+	return headerIssue(name, MissingRequiredField, "missing required field: "+name)
 }
 
 type fieldDef struct {
@@ -432,16 +433,21 @@ var (
 		if shouldValidate, err := checkLegal(opts, name, version, recordType, def); err != nil {
 			return "", err
 		} else if shouldValidate {
-			if opts.keepUnknownDigests {
-				if _, err := newDigest(value, opts.defaultDigestEncoding); err != nil {
-					return "", err
-				}
-			}
 			algorithm, digest, ok := strings.Cut(value, ":")
 			// Retain support for the library's padded Base32 and Base64 encodings.
 			digest = strings.ReplaceAll(strings.TrimRight(digest, "="), "/", "A")
 			if !ok || !isHeaderToken(algorithm) || !isHeaderToken(digest) {
 				return "", fmt.Errorf("invalid labelled digest %q", value)
+			}
+			// Revisit, segmented and retained raw blocks may never reach the
+			// comparison step. Validate their labels independently of the bytes.
+			d, err := newDigest(value, opts.defaultDigestEncoding)
+			if err != nil {
+				return "", err
+			}
+			decoded, err := d.encoding.decode(d.hash)
+			if err != nil || len(decoded) != d.Size() {
+				return "", fmt.Errorf("invalid %s digest value %q", algorithm, d.hash)
 			}
 		}
 		return value, nil
@@ -521,8 +527,12 @@ func validateURI(opts *warcRecordOptions, value string) error {
 }
 
 func checkLegal(opts *warcRecordOptions, name string, version *WarcVersion, recordType RecordType, def fieldDef) (shouldValidate bool, err error) {
-	// All fields are allowed for unknown record types
+	// Extension records still have universal fields and digest labels.
 	if recordType == 0 {
+		switch name {
+		case WarcRecordID, WarcDate, ContentLength, WarcBlockDigest, WarcPayloadDigest, WarcTargetURI:
+			return true, nil
+		}
 		return
 	}
 
@@ -532,7 +542,7 @@ func checkLegal(opts *warcRecordOptions, name string, version *WarcVersion, reco
 	}
 
 	if opts.errSpec > ErrIgnore && recordType&def.supportedRec == 0 {
-		err = fmt.Errorf("illegal field '%v' in record type '%v'", name, recordType.String())
+		err = headerIssue(name, ProhibitedField, fmt.Sprintf("illegal field '%v' in record type '%v'", name, recordType.String()))
 		return
 	}
 	shouldValidate = true

@@ -23,7 +23,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 type WarcRecordBuilder interface {
@@ -71,7 +71,7 @@ func (rb *recordBuilder) ReadFrom(r io.Reader) (n int64, err error) {
 // AddWarcHeader adds a new WARC header field with the given name and a string value to the record
 func (rb *recordBuilder) AddWarcHeader(name string, value string) {
 	if rb.opts.errSyntax != ErrIgnore {
-		if err := checkFieldSyntax(name, value, 0); err != nil {
+		if err := checkFieldSyntax(name, value, 0, OuterHeader); err != nil {
 			rb.headerSyntax = append(rb.headerSyntax, err)
 		}
 	}

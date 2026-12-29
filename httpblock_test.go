@@ -14,7 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 func TestHTTPTransferFramingDigests(t *testing.T) {

@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/timestamp"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/timestamp"
 )
 
 type TestData struct {

@@ -114,7 +114,11 @@ func newWarcFieldsBlock(options *warcRecordOptions, h *WarcFields, rb io.Reader,
 	_, end := reader.Peek(1)
 	safe := len(validation) == 0 && options.fixWarcFieldsBlockErrors && end == io.EOF && !slices.ContainsFunc(issues, func(e error) bool { return !p.isLineEndingError(e) })
 	if !safe && options.rawBlockFallback {
-		return nil, nil, &RawBlockFallbackError{Err: issues[0]}
+		kind := BlockParseFailure
+		if e, ok := issues[0].(*SyntaxError); ok && e.Kind == FieldDecoding {
+			kind = BlockFieldDecoding
+		}
+		return nil, nil, &RawBlockFallbackError{Content: EmbeddedWARCFields, Kind: kind, Err: issues[0]}
 	}
 	var trigger *RepairedError
 	for _, issue := range issues {

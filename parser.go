@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/countingreader"
 )
 
 // parser consumes one uncompressed WARC at the current boundary.
@@ -45,7 +45,7 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 	lineNumber++
 
 	if !isWARCMagic(buf) {
-		err = newSyntaxErrorAtLine("missing record version", lineNumber)
+		err = &SyntaxError{Kind: MissingVersion, Location: VersionLine, Msg: "missing record version", Line: lineNumber}
 		return
 	}
 
@@ -58,7 +58,7 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 		version = V1_1
 	} else {
 		version = &WarcVersion{txt: string(bytes.TrimSpace(v))}
-		vErr = fmt.Errorf("unsupported WARC version: %v", version)
+		vErr = &SyntaxError{Kind: UnsupportedVersion, Location: VersionLine, Msg: fmt.Sprintf("unsupported WARC version: %v", version), Line: lineNumber}
 
 		switch u.opts.errSpec {
 		case ErrWarn:
@@ -74,6 +74,7 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 			fmt.Sprintf("missing carriage return on line %q", bytes.TrimSpace(buf)),
 			lineNumber,
 		)
+		sErr.Kind, sErr.Location = MissingCR, VersionLine
 		if u.opts.errSyntax == ErrFail {
 			err = sErr
 			return
@@ -144,7 +145,7 @@ func (u *parser) readRecord(r *bufio.Reader, frame *recordFrame) (validation []e
 	if bytes.Equal(buf, crlfcrlf) {
 		_, _ = r.Discard(4)
 	} else {
-		vErr = fmt.Errorf("invalid end of record marker. Expected %q, was %q", crlfcrlf, buf)
+		vErr = framingError(RecordTerminator, "", fmt.Errorf("invalid end of record marker. Expected %q, was %q", crlfcrlf, buf))
 	}
 	if vErr != nil {
 		switch u.opts.errSpec {
@@ -217,7 +218,7 @@ func (record *warcRecord) readBlock(r io.Reader) (validation []error, err error)
 func drainBlock(r io.Reader, headers *WarcFields) error {
 	length, err := parseHeaderDecimal(headers.Get(ContentLength))
 	if err != nil {
-		return newHeaderFieldError(ContentLength, err.Error())
+		return invalidHeader(ContentLength, err)
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(r, length))
 	return blockReadError(length, n, err)

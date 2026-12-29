@@ -79,7 +79,7 @@ func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after 
 			return nil, errors.New("missing block digest value")
 		}
 		_, _ = probe.Write(before)
-		prior := probe.validate()
+		prior := probe.validateField(WarcBlockDigest)
 		if prior != nil {
 			if _, ok := prior.(*DigestError); !ok {
 				return nil, prior
@@ -87,7 +87,7 @@ func (o *warcRecordOptions) repairBlock(h *WarcFields, d *digest, before, after 
 		}
 		probe.Reset()
 		_, _ = probe.Write(after)
-		if err := probe.validate(); err != nil {
+		if err := probe.validateField(WarcBlockDigest); err != nil {
 			c := correction(RepairIncorrectDigests, fmt.Errorf("block: %w", err), WarcBlockDigest, original, probe.format())
 			c.PreExisting = prior
 			changes = append(changes, c)

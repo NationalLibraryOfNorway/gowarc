@@ -34,7 +34,7 @@ var (
 
 type warcfieldsParser struct {
 	// Track only findings that serialization can correct without losing fields.
-	lineEndings  map[*SyntaxError]bool
+
 	Options      *warcRecordOptions
 	lineNumber   int
 	decoder      mime.WordDecoder
@@ -75,12 +75,12 @@ func (p *warcfieldsParser) parseLine(line []byte, nv WarcFields) (WarcFields, er
 	// Support for 'encoded-word' mechanism of [RFC2047]
 	l, err := p.decoder.DecodeHeader(string(line))
 	if err != nil {
-		return nv, newWrappedSyntaxErrorAtLine("error decoding line", p.lineNumber, err)
+		return nv, &SyntaxError{Kind: FieldDecoding, Location: p.location(), Msg: "error decoding line", Line: p.lineNumber, Wrapped: err}
 	}
 
 	colonPos := strings.IndexByte(l, ':')
 	if colonPos < 0 {
-		err = newSyntaxErrorAtLine("could not parse header line. Missing ':' in "+l, p.lineNumber)
+		err = p.syntax(MissingFieldSeparator, "could not parse header line. Missing ':' in "+l, p.lineNumber)
 		return nv, err
 	}
 
@@ -89,19 +89,19 @@ func (p *warcfieldsParser) parseLine(line []byte, nv WarcFields) (WarcFields, er
 
 	nv.Add(name, value)
 	if p.Options.errSyntax > ErrIgnore {
-		return nv, checkFieldSyntax(l[:colonPos], value, p.lineNumber)
+		return nv, checkFieldSyntax(l[:colonPos], value, p.lineNumber, p.location())
 	}
 	return nv, nil
 }
 
-func checkFieldSyntax(name, value string, line int) error {
+func checkFieldSyntax(name, value string, line int, location SyntaxLocation) error {
 	if !isHeaderToken(name) {
-		return newSyntaxErrorAtLine("invalid header field name", line)
+		return &SyntaxError{Kind: InvalidFieldName, Location: location, Msg: "invalid header field name", Line: line}
 	}
 	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
 		return r < ' ' && r != '\t' || r == 127
 	}) {
-		return newSyntaxErrorAtLine("invalid header field value", line)
+		return &SyntaxError{Kind: InvalidSyntaxValue, Location: location, Msg: "invalid header field value", Line: line}
 	}
 	return nil
 }
@@ -130,7 +130,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 			msg = "unexpected end of header continuation"
 		}
 		failure := framingError(RecordHeader, "", err)
-		failure.Err = newWrappedSyntaxErrorAtLine(msg, p.lineNumber, failure.Err)
+		failure.Err = &SyntaxError{Kind: IncompleteLine, Location: p.location(), Msg: msg, Line: p.lineNumber, Wrapped: failure.Err}
 		return nil, 0, failure
 	}
 
@@ -151,11 +151,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 
 	// Strict CRLF check (only when we actually got '\n')
 	if checkCRLF && p.Options.errSyntax > ErrIgnore && (len(line) < 2 || line[len(line)-2] != '\r') {
-		issue := newSyntaxErrorAtLine("missing carriage return", p.lineNumber)
-		if p.lineEndings == nil {
-			p.lineEndings = make(map[*SyntaxError]bool)
-		}
-		p.lineEndings[issue] = true
+		issue := p.syntax(MissingCR, "missing carriage return", p.lineNumber)
 		err = issue
 		if p.Options.errSyntax == ErrFail {
 			line = bytes.Trim(line, sphtcrlf)
@@ -205,7 +201,7 @@ func (p *warcfieldsParser) readLine(r *bufio.Reader, checkCRLF bool) (line []byt
 // On fatal read errors, parsing stops immediately and the error is
 // returned.
 func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, validation []error, err error) {
-	p.lineEndings = nil
+
 	wf := WarcFields{}
 
 	for {
@@ -226,9 +222,9 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 			switch p.Options.errSyntax {
 			case ErrIgnore:
 			case ErrWarn:
-				validation = append(validation, newSyntaxErrorAtLine("missing newline", p.lineNumber))
+				validation = append(validation, p.syntax(MissingNewline, "missing newline", p.lineNumber))
 			case ErrFail:
-				return nil, validation, newSyntaxErrorAtLine("missing newline", p.lineNumber)
+				return nil, validation, p.syntax(MissingNewline, "missing newline", p.lineNumber)
 			}
 
 			// Parse the final line and we're done (no continuation possible at EOF).
@@ -280,9 +276,9 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 				switch p.Options.errSyntax {
 				case ErrIgnore:
 				case ErrWarn:
-					validation = append(validation, newSyntaxErrorAtLine("unexpected end of headers in continuation", p.lineNumber))
+					validation = append(validation, p.syntax(InvalidContinuation, "unexpected end of headers in continuation", p.lineNumber))
 				case ErrFail:
-					return nil, validation, newSyntaxErrorAtLine("unexpected end of headers in continuation", p.lineNumber)
+					return nil, validation, p.syntax(InvalidContinuation, "unexpected end of headers in continuation", p.lineNumber)
 				}
 				// Best effort: append what we got and then return after parsing.
 				line = append(line, ' ')
@@ -396,5 +392,16 @@ func isFatalReadErr(err error) bool {
 
 func (p *warcfieldsParser) isLineEndingError(err error) bool {
 	e, ok := err.(*SyntaxError)
-	return ok && p.lineEndings[e]
+	return ok && e.Kind == MissingCR
+}
+
+func (p *warcfieldsParser) location() SyntaxLocation {
+	if p.recordHeader {
+		return OuterHeader
+	}
+	return EmbeddedFields
+}
+
+func (p *warcfieldsParser) syntax(kind SyntaxViolationKind, msg string, line int) *SyntaxError {
+	return &SyntaxError{Kind: kind, Location: p.location(), Msg: msg, Line: line}
 }

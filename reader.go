@@ -25,7 +25,7 @@ import (
 	"sync"
 
 	"github.com/klauspost/compress/gzip"
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/countingreader"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/countingreader"
 )
 
 // ReadMode selects how gzip members are interpreted.

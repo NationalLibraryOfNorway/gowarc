@@ -27,7 +27,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nationallibraryofnorway/gowarc/v6/internal/diskbuffer"
+	"github.com/nationallibraryofnorway/gowarc/v7/internal/diskbuffer"
 )
 
 const (
@@ -454,7 +454,7 @@ func (wr *warcRecord) Merge(record ...WarcRecord) (WarcRecord, error) {
 	h.SetInt64(ContentLength, base.Size())
 	if ref.Profile == ProfileIdenticalPayloadDigestV1_0 || ref.Profile == ProfileIdenticalPayloadDigestV1_1 {
 		if pd.hash != "" {
-			if err := pd.validate(); err != nil {
+			if err := pd.validateField(WarcPayloadDigest); err != nil {
 				return nil, errors.Join(fmt.Errorf("revisit payload: %w", err), merged.Close())
 			}
 		} else {
@@ -632,7 +632,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 				validation = wr.addDigest(WarcBlockDigest, blockDigest.format(), validation)
 			}
 		} else if wr.opts.errSpec > ErrIgnore {
-			if err := blockDigest.validate(); err != nil {
+			if err := blockDigest.validateField(WarcBlockDigest); err != nil {
 				switch wr.opts.errSpec {
 				case ErrIgnore:
 				case ErrWarn:
@@ -651,7 +651,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 		}
 	}
 
-	if wr.Type() == Revisit || wr.WarcHeader().Has(WarcSegmentNumber) {
+	if wr.Type() == Revisit || wr.Type() == Continuation || wr.WarcHeader().Has(WarcSegmentNumber) {
 		// Can't check payload digest for revisit records or segmented records since the payload digest is a digest of
 		// the original record
 		return validation, nil
@@ -677,7 +677,7 @@ func (wr *warcRecord) ValidateDigest() (validation []error, err error) {
 				validation = wr.addDigest(WarcPayloadDigest, payloadDigest.format(), validation)
 			}
 		} else if wr.opts.errSpec > ErrIgnore {
-			if err := payloadDigest.validate(); err != nil {
+			if err := payloadDigest.validateField(WarcPayloadDigest); err != nil {
 				mismatch, ok := err.(*DigestError)
 				legacy := legacyMatch && ok
 				if legacy {
