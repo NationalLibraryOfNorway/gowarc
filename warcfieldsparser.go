@@ -323,40 +323,16 @@ func (p *warcfieldsParser) Parse(r *bufio.Reader) (warcFields *WarcFields, valid
 				return nil, validation, mErr
 			}
 
-			// If we hit EOF instead of actually reading a blank marker line,
-			// treat as missing EOH marker (policy-driven).
-			if mErr == errEndOfHeaders {
-				switch p.Options.errSyntax {
-				case ErrIgnore:
-					return &wf, validation, nil
-				case ErrWarn:
-					validation = append(validation, errors.New("missing End of WARC-Fields marker"))
-					return &wf, validation, nil
-				case ErrFail:
-					return nil, validation, errors.New("missing End of WARC-Fields marker")
-				}
+			// A complete marker must be a blank line after trimming.
+			if mErr == errEndOfHeaders || (mErr == nil && len(marker) != 0) {
+				mErr = p.syntax(MissingFieldsTerminator, "missing End of WARC-Fields marker", p.lineNumber)
 			}
-
-			// If marker line had a syntax error (e.g. missing CR), apply policy.
 			if mErr != nil {
 				switch p.Options.errSyntax {
-				case ErrIgnore:
 				case ErrWarn:
 					validation = append(validation, mErr)
 				case ErrFail:
 					return nil, validation, mErr
-				}
-			}
-
-			// Marker must be an empty line (readLine already trimmed CR/LF/space/ht).
-			if len(marker) != 0 {
-				switch p.Options.errSyntax {
-				case ErrIgnore:
-					// ignore and accept what we have
-				case ErrWarn:
-					validation = append(validation, errors.New("missing End of WARC-Fields marker"))
-				case ErrFail:
-					return nil, validation, errors.New("missing End of WARC-Fields marker")
 				}
 			}
 
