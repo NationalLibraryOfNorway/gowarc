@@ -52,7 +52,7 @@ func Test_warcfieldsBlock_BlockDigest(t *testing.T) {
 			}
 
 			o := defaultWarcRecordOptions()
-			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d)
+			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -99,7 +99,7 @@ func Test_warcfieldsBlock_Cache(t *testing.T) {
 			}
 
 			o := defaultWarcRecordOptions()
-			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d)
+			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -146,7 +146,7 @@ func Test_warcfieldsBlock_IsCached(t *testing.T) {
 			}
 
 			o := defaultWarcRecordOptions()
-			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d)
+			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -191,7 +191,7 @@ func Test_warcfieldsBlock_RawBytes(t *testing.T) {
 			}
 
 			o := defaultWarcRecordOptions()
-			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d)
+			block, validation, err := newWarcFieldsBlock(&o, &WarcFields{}, tt.data, d, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -229,7 +229,7 @@ func Test_warcfieldsBlock_Write(t *testing.T) {
 			}
 
 			o := defaultWarcRecordOptions()
-			block, _, err := newWarcFieldsBlock(&o, &WarcFields{}, strings.NewReader(tt.content), d)
+			block, _, err := newWarcFieldsBlock(&o, &WarcFields{}, strings.NewReader(tt.content), d, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -263,7 +263,7 @@ func Test_newWarcFieldsBlock_ReadError_ErrFail(t *testing.T) {
 
 	opts := &warcRecordOptions{errSyntax: ErrFail}
 
-	_, _, err := newWarcFieldsBlock(opts, &WarcFields{}, iotest.ErrReader(io.ErrUnexpectedEOF), d)
+	_, _, err := newWarcFieldsBlock(opts, &WarcFields{}, iotest.ErrReader(io.ErrUnexpectedEOF), d, nil)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -274,7 +274,7 @@ func Test_newWarcFieldsBlock_ReadError_ErrWarn(t *testing.T) {
 
 	opts := &warcRecordOptions{errSyntax: ErrWarn}
 
-	block, validation, err := newWarcFieldsBlock(opts, &WarcFields{}, iotest.ErrReader(io.ErrUnexpectedEOF), d)
+	block, validation, err := newWarcFieldsBlock(opts, &WarcFields{}, iotest.ErrReader(io.ErrUnexpectedEOF), d, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -292,7 +292,7 @@ func Test_newWarcFieldsBlock_BlockValidationError_ErrBlockFail(t *testing.T) {
 	opts := &warcRecordOptions{errBlock: ErrFail, errSyntax: ErrWarn}
 
 	// Malformed warc fields content - errSyntax=ErrWarn puts error in blockValidation, errBlock=ErrFail returns it
-	_, _, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("invalid-no-colon-line\r\n"), d)
+	_, _, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("invalid-no-colon-line\r\n"), d, nil)
 	if err == nil {
 		t.Fatalf("err: expected an error")
 	}
@@ -306,7 +306,7 @@ func Test_newWarcFieldsBlock_BlockValidationError_ErrBlockWarn(t *testing.T) {
 
 	opts := &warcRecordOptions{errBlock: ErrWarn, errSyntax: ErrWarn}
 
-	block, validation, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("invalid-no-colon-line\r\n"), d)
+	block, validation, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("invalid-no-colon-line\r\n"), d, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -324,7 +324,7 @@ func Test_newWarcFieldsBlock_FixWarcFieldsBlockErrors(t *testing.T) {
 	opts := &warcRecordOptions{fixWarcFieldsBlockErrors: true}
 
 	// Even with invalid content, fix should not error out
-	block, _, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("software: test\r\n"), d)
+	block, _, err := newWarcFieldsBlock(opts, &WarcFields{}, strings.NewReader("software: test\r\n"), d, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -337,7 +337,7 @@ func Test_warcfieldsBlock_Write_Error(t *testing.T) {
 	d, _ := newDigest("sha1", Base16)
 	o := defaultWarcRecordOptions()
 
-	block, _, err := newWarcFieldsBlock(&o, &WarcFields{}, strings.NewReader("name: value\r\n"), d)
+	block, _, err := newWarcFieldsBlock(&o, &WarcFields{}, strings.NewReader("name: value\r\n"), d, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

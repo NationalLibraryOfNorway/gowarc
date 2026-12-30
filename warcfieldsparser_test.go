@@ -435,7 +435,7 @@ func TestParseWarcFields(t *testing.T) {
 			&WarcFields{
 				&nameValue{Name: WarcType, Value: "response"},
 			},
-			[]error{errors.New("missing End of WARC-Fields marker")},
+			[]error{&SyntaxError{Kind: MissingFieldsTerminator, Location: EmbeddedFields, Msg: "missing End of WARC-Fields marker", Line: 2}},
 			false,
 		},
 		{
@@ -470,7 +470,7 @@ func TestParseWarcFields(t *testing.T) {
 			&WarcFields{
 				&nameValue{Name: WarcType, Value: "response"},
 			},
-			[]error{errors.New("missing End of WARC-Fields marker")},
+			[]error{&SyntaxError{Kind: MissingFieldsTerminator, Location: EmbeddedFields, Msg: "missing End of WARC-Fields marker", Line: 2}},
 			false,
 		},
 		{

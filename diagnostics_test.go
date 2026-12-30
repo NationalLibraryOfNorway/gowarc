@@ -123,3 +123,29 @@ func TestDiagnosticLocations(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldsMarkerDiagnostics(t *testing.T) {
+	for _, marker := range []string{"\r", "\rextra\r\n"} {
+		body := "Foo: bar\r\n" + marker
+		h := repairHeader("resource", ApplicationWarcFields, len(body))
+		h.Add(WarcRecordID, "<urn:uuid:20add669-b781-4c66-977c-000000000001>")
+		r, issues := rebuildForTest(t, h, body, WithBlockErrorPolicy(ErrWarn))
+		checkClose(t, r)
+		e, ok := errors.AsType[*SyntaxError](errors.Join(issues...))
+		if !ok || e.Kind != MissingFieldsTerminator || e.Location != EmbeddedFields || e.Line != 2 {
+			t.Errorf("embedded marker %q: %#v (%v)", marker, e, issues)
+		}
+	}
+
+	wire := strings.Replace(framingRecord(), "\r\n\r\nblock", "\r\n\rextra\r\nblock", 1)
+	reader, err := NewReader(strings.NewReader(wire), ReaderConfig{}, WithStrictValidation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, reader)
+	_, err = reader.Next()
+	e, ok := errors.AsType[*SyntaxError](err)
+	if !ok || e.Kind != MissingFieldsTerminator || e.Location != OuterHeader || e.Line != 8 {
+		t.Errorf("outer marker: %#v (%v)", e, err)
+	}
+}

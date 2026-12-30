@@ -295,3 +295,81 @@ func TestOrdinaryBuilderKeepsZeroRecordType(t *testing.T) {
 		t.Fatalf("ordinary builder inferred %v", r.Type())
 	}
 }
+
+func TestResourceFieldsDigests(t *testing.T) {
+	const body = "Title:    exact bytes\r\n\r\n"
+	h := repairHeader("resource", ApplicationWarcFields, len(body))
+	h.Add(WarcRecordID, "<urn:uuid:20add669-b781-4c66-977c-000000000001>")
+	h.Add(WarcBlockDigest, repairDigest(body))
+	r, issues := rebuildForTest(t, h, body, WithAddMissingDigest(true), WithRepairReporting())
+	defer checkClose(t, r)
+	if r.WarcHeader().Get(WarcPayloadDigest) != repairDigest(body) || len(issues) != 1 {
+		t.Fatalf("missing payload digest: %v %v", r.WarcHeader(), issues)
+	}
+	for _, hash := range []func(string) string{repairDigest, func(s string) string { return fmt.Sprintf("sha1:%x", sha1.Sum([]byte(s))) }} {
+		h.Set(WarcPayloadDigest, hash("wrong"))
+		r, issues := rebuildForTest(t, h, body, WithFixDigest(true), WithRepairReporting())
+		defer checkClose(t, r)
+		if r.WarcHeader().Get(WarcPayloadDigest) != hash(body) || len(issues) != 1 {
+			t.Fatalf("correction: %v %v", r.WarcHeader(), issues)
+		}
+		if more, err := r.ValidateDigest(); err != nil || len(more) != 0 {
+			t.Fatalf("second validation: %v %v", more, err)
+		}
+	}
+	h.Add(WarcSegmentNumber, "1")
+	segment, _ := rebuildForTest(t, h, body, WithFixDigest(true))
+	defer checkClose(t, segment)
+	if segment.WarcHeader().Get(WarcPayloadDigest) != h.Get(WarcPayloadDigest) {
+		t.Fatal("rewrote segmented payload digest")
+	}
+}
+
+func TestResourceFieldsDependentDigests(t *testing.T) {
+	const before, after = "Foo: bar\n", "Foo: bar\r\n"
+	h := repairHeader("resource", ApplicationWarcFields, len(before))
+	h.Add(WarcBlockDigest, repairDigest(before))
+	h.Add(WarcPayloadDigest, fmt.Sprintf("sha1:%x", sha1.Sum([]byte("wrong"))))
+	r, issues := rebuildForTest(t, h, before, WithFixWarcFieldsBlockErrors(true), WithRepairReporting())
+	defer checkClose(t, r)
+	if r.WarcHeader().Get(WarcBlockDigest) != repairDigest(after) || r.WarcHeader().Get(WarcPayloadDigest) != fmt.Sprintf("sha1:%x", sha1.Sum([]byte(after))) {
+		t.Fatal(r.WarcHeader())
+	}
+	if !slices.ContainsFunc(issues, func(err error) bool {
+		c, ok := err.(*RepairedError)
+		return ok && c.Field == WarcPayloadDigest && c.Dependent && c.TriggeredBy == RepairWarcFields && c.PreExisting != nil
+	}) {
+		t.Fatal(issues)
+	}
+	h.Add(WarcPayloadDigest, repairDigest(before))
+	b := NewRecordBuilderFromHeader(h, WithFixWarcFieldsBlockErrors(true))
+	if _, err := b.WriteString(before); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _, err := b.Build(); err == nil {
+		defer checkClose(t, rec)
+		t.Fatal("edited block with ambiguous payload digest")
+	}
+}
+
+func TestSkippedHTTPResourceDigests(t *testing.T) {
+	const body = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+	for _, label := range []string{"", repairDigest("hello")} {
+		h := repairHeader("resource", "application/http; msgtype=response", len(body))
+		h.Add(WarcRecordID, "<urn:uuid:20add669-b781-4c66-977c-000000000001>")
+		if label != "" {
+			h.Add(WarcPayloadDigest, label)
+		}
+		r, issues := rebuildForTest(t, h, body, WithSkipParseBlock(), WithFixDigest(true), WithAddMissingDigest(true))
+		defer checkClose(t, r)
+		got := r.WarcHeader()
+		if len(issues) != 0 || got.Get(WarcBlockDigest) != repairDigest(body) || got.Get(WarcPayloadDigest) != label || got.Has(WarcPayloadDigest) != (label != "") {
+			t.Errorf("payload label %q: headers %v, findings %v", label, got, issues)
+		}
+		var wire strings.Builder
+		if _, err := WriteRecord(&wire, r); err != nil {
+			t.Fatal(err)
+		}
+		readDigestRecord(t, wire.String(), WithStrictValidation())
+	}
+}

@@ -405,7 +405,7 @@ func newHttpBlock(opts *warcRecordOptions, wf *WarcFields, r io.Reader, blockDig
 	}
 	if herr == errMissingEndOfHeaders && opts.fixSyntaxErrors {
 		action := correction(RepairSyntax, herr, "", "", "")
-		deps, err := opts.repairBlock(wf, blockDigest, originalHeader, hb, action)
+		deps, err := opts.repairBlock(wf, blockDigest, nil, originalHeader, hb, action)
 		if err != nil {
 			return nil, nil, err
 		}
